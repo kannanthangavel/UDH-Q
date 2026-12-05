@@ -1,9 +1,11 @@
 import React from 'react';
-import { Menu, MessageSquare, Sparkles, Building2, Phone, LogOut, User } from 'lucide-react';
+import { Menu, MessageSquare, LogOut, RefreshCw, Cloud, CloudOff, AlertTriangle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useSync } from '../context/SyncContext';
 
 export default function TopHeader({ activePage, onToggleMobileSidebar, onOpenWhatsAppParser }) {
   const { settings, user, logout } = useAuth();
+  const { syncStatus, sseConnected, lastSyncedAt, syncNow, syncError } = useSync();
 
   const pageTitles = {
     'dashboard': 'Dashboard Overview',
@@ -48,8 +50,48 @@ export default function TopHeader({ activePage, onToggleMobileSidebar, onOpenWha
         </div>
       </div>
 
-      {/* Right: Quick WhatsApp Parser & Company Quick Badge */}
+      {/* Right: Sync Status Pill, Quick WhatsApp Parser & User */}
       <div className="flex items-center space-x-2.5">
+        {user && (
+          <button
+            type="button"
+            onClick={() => syncNow({ silent: false })}
+            title={
+              syncStatus === 'error'
+                ? `Sync error: ${syncError}. Click to retry.`
+                : syncStatus === 'offline'
+                ? 'Offline — changes cannot reach cloud server'
+                : `${sseConnected ? 'Live Cloud Sync connected' : 'Cloud Sync polling active'}${lastSyncedAt ? ` • Last synced ${new Date(lastSyncedAt).toLocaleTimeString()}` : ''}`
+            }
+            className={`hidden md:flex items-center space-x-1.5 px-2.5 py-1 rounded-xl text-[11px] font-bold border transition-colors cursor-pointer ${
+              syncStatus === 'syncing'
+                ? 'bg-amber-50 border-amber-200 text-amber-800'
+                : syncStatus === 'offline' || syncStatus === 'error'
+                ? 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+            }`}
+          >
+            {syncStatus === 'syncing' ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+            ) : syncStatus === 'offline' ? (
+              <CloudOff className="w-3.5 h-3.5" />
+            ) : syncStatus === 'error' ? (
+              <AlertTriangle className="w-3.5 h-3.5" />
+            ) : (
+              <Cloud className="w-3.5 h-3.5" />
+            )}
+            <span>
+              {syncStatus === 'syncing'
+                ? 'Syncing...'
+                : syncStatus === 'offline'
+                ? 'Offline'
+                : syncStatus === 'error'
+                ? 'Sync Retry'
+                : 'Cloud Synced'}
+            </span>
+          </button>
+        )}
+
         <button
           onClick={onOpenWhatsAppParser}
           className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold bg-[#25D366] hover:bg-[#20ba59] text-white shadow-xs transition-all transform active:scale-95 cursor-pointer"
@@ -58,11 +100,6 @@ export default function TopHeader({ activePage, onToggleMobileSidebar, onOpenWha
           <span className="hidden sm:inline">⚡ WhatsApp Parser</span>
           <span className="sm:hidden">Parser</span>
         </button>
-
-        <div className="hidden lg:flex items-center space-x-2 text-xs text-slate-600 border-l border-slate-200 pl-3">
-          <div className="w-2 h-2 rounded-full bg-[#7DBA00] animate-pulse"></div>
-          <span className="font-semibold text-slate-700">Official Rate Sheet Grounded</span>
-        </div>
 
         {user && (
           <div className="flex items-center space-x-2 pl-2 sm:border-l sm:border-slate-200">

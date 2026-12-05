@@ -5,6 +5,7 @@ import {
   MoreVertical, Calendar, Edit3, Trash2
 } from 'lucide-react';
 import { api } from '../api/client';
+import { useSync } from '../context/SyncContext';
 import QuotationPdfModal from '../components/QuotationPdfModal';
 import WhatsAppShareModal from '../components/WhatsAppShareModal';
 import EmailShareModal from '../components/EmailShareModal';
@@ -12,6 +13,7 @@ import ThemedConfirmDialog from '../components/ThemedConfirmDialog';
 import { formatToDMY } from '../utils/dateHelper';
 
 export default function Quotations({ setActivePage, onEditQuotation }) {
+  const { moduleVersions } = useSync();
   const [quotations, setQuotations] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -72,7 +74,7 @@ export default function Quotations({ setActivePage, onEditQuotation }) {
 
   useEffect(() => {
     loadQuotations();
-  }, [search, statusFilter, page]);
+  }, [search, statusFilter, page, moduleVersions.quotations]);
 
   async function loadQuotations() {
     try {

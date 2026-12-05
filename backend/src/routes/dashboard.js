@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { db } = require('../db/database');
 const { requireAuth } = require('../middleware/auth');
+const { getActivePriceList } = require('../services/productSearchService');
 
 // GET /api/dashboard - Dashboard summary metrics scoped to authenticated user
 router.get('/', requireAuth, (req, res) => {
@@ -15,10 +16,16 @@ router.get('/', requireAuth, (req, res) => {
   // Separate PDF Conversion count for visibility without polluting quotations
   const totalConversions = db.prepare('SELECT COUNT(*) as count FROM pdf_conversions WHERE user_id = ?').get(userId).count;
 
-  // Shared product catalog counts
-  const totalProducts = db.prepare('SELECT COUNT(*) as count FROM products WHERE is_active = 1').get().count;
-  const paintProducts = db.prepare("SELECT COUNT(*) as count FROM products WHERE is_active = 1 AND section = 'PAINTS'").get().count;
-  const accessProducts = db.prepare("SELECT COUNT(*) as count FROM products WHERE is_active = 1 AND section = 'ACCESS'").get().count;
+  // User-scoped active Price List & product catalog counts
+  const activePriceList = getActivePriceList(userId);
+  const prodWhere = activePriceList
+    ? 'WHERE user_id = ? AND price_list_id = ? AND is_active = 1'
+    : 'WHERE user_id = ? AND is_active = 1';
+  const prodParams = activePriceList ? [userId, activePriceList.id] : [userId];
+
+  const totalProducts = db.prepare(`SELECT COUNT(*) as count FROM products ${prodWhere}`).get(...prodParams).count;
+  const paintProducts = db.prepare(`SELECT COUNT(*) as count FROM products ${prodWhere} AND section = 'PAINTS'`).get(...prodParams).count;
+  const accessProducts = db.prepare(`SELECT COUNT(*) as count FROM products ${prodWhere} AND section = 'ACCESS'`).get(...prodParams).count;
 
   // Recent quotations (last 8 owned by user)
   const recentQuotations = db.prepare(`
@@ -32,8 +39,8 @@ router.get('/', requireAuth, (req, res) => {
   // Customer count scoped to user
   const customerCount = db.prepare('SELECT COUNT(*) as count FROM customers WHERE user_id = ?').get(userId).count;
 
-  // Latest Rate Sheet Import
-  const latestImport = db.prepare('SELECT filename, imported_by, import_timestamp, rows_imported FROM import_history ORDER BY id DESC LIMIT 1').get();
+  // Latest Rate Sheet Import scoped to user
+  const latestImport = db.prepare('SELECT filename, imported_by, import_timestamp, rows_imported, file_id, version FROM import_history WHERE user_id = ? ORDER BY id DESC LIMIT 1').get(userId) || null;
 
   res.json({
     metrics: {
@@ -49,6 +56,7 @@ router.get('/', requireAuth, (req, res) => {
       accessProducts,
       customerCount
     },
+    activePriceList,
     latestImport,
     recentQuotations
   });

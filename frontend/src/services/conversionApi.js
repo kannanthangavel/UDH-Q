@@ -1,4 +1,4 @@
-import { request } from './apiClient';
+import { request, downloadStoredFileFromApi } from './apiClient';
 
 export const conversionApi = {
   getConversions: (params = {}) => {
@@ -8,5 +8,7 @@ export const conversionApi = {
   getConversion: (id) => request(`/conversions/${id}`),
   createConversion: (data) => request('/conversions', { method: 'POST', body: JSON.stringify(data) }),
   deleteConversion: (id) => request(`/conversions/${id}`, { method: 'DELETE' }),
-  markConversionShared: (id) => request(`/conversions/${id}/mark-shared`, { method: 'POST' })
+  markConversionShared: (id) => request(`/conversions/${id}/mark-shared`, { method: 'POST' }),
+  downloadSourcePdf: (id, fallbackName = 'optech-source.pdf') =>
+    downloadStoredFileFromApi(`/conversions/${id}/source-pdf`, fallbackName)
 };

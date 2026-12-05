@@ -4,10 +4,11 @@ const { db, getNextReceiptNumber, logAudit } = require('../db/database');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { generateReceiptPdf } = require('../services/receiptPdfService');
 const { getReceiptPdfFilename } = require('../utils/filenameHelper');
+const { publishSyncEvent } = require('../services/syncService');
 
 router.use(requireAuth);
 
-// GET /api/receipts - List receipts with pagination and search
+// GET /api/receipts - List receipts with pagination and search (user-scoped)
 router.get('/', (req, res) => {
   try {
     const { search = '', page = 1, limit = 20 } = req.query;
@@ -16,17 +17,17 @@ router.get('/', (req, res) => {
 
     const countStmt = db.prepare(`
       SELECT COUNT(*) as total FROM customer_receipts
-      WHERE customer_name LIKE ? OR receipt_number LIKE ? OR bill_no LIKE ? OR customer_phone LIKE ?
+      WHERE user_id = ? AND (customer_name LIKE ? OR receipt_number LIKE ? OR bill_no LIKE ? OR customer_phone LIKE ?)
     `);
-    const total = countStmt.get(searchTerm, searchTerm, searchTerm, searchTerm).total;
+    const total = countStmt.get(req.user.id, searchTerm, searchTerm, searchTerm, searchTerm).total;
 
     const listStmt = db.prepare(`
       SELECT * FROM customer_receipts
-      WHERE customer_name LIKE ? OR receipt_number LIKE ? OR bill_no LIKE ? OR customer_phone LIKE ?
+      WHERE user_id = ? AND (customer_name LIKE ? OR receipt_number LIKE ? OR bill_no LIKE ? OR customer_phone LIKE ?)
       ORDER BY id DESC
       LIMIT ? OFFSET ?
     `);
-    const receipts = listStmt.all(searchTerm, searchTerm, searchTerm, searchTerm, parseInt(limit, 10), offset);
+    const receipts = listStmt.all(req.user.id, searchTerm, searchTerm, searchTerm, searchTerm, parseInt(limit, 10), offset);
 
     res.json({
       receipts,
@@ -42,7 +43,7 @@ router.get('/', (req, res) => {
 // GET /api/receipts/:id - Get a single receipt
 router.get('/:id', (req, res) => {
   try {
-    const receipt = db.prepare('SELECT * FROM customer_receipts WHERE id = ?').get(req.params.id);
+    const receipt = db.prepare('SELECT * FROM customer_receipts WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
     if (!receipt) {
       return res.status(404).json({ error: 'Receipt not found' });
     }
@@ -82,14 +83,15 @@ router.post('/', (req, res) => {
 
     const insertStmt = db.prepare(`
       INSERT INTO customer_receipts (
-        receipt_number, customer_name, customer_phone, customer_address,
+        user_id, receipt_number, customer_name, customer_phone, customer_address,
         bill_no, payment_date, payment_mode, reference_no,
         amount_paid, balance_amount, notes, paper_format,
         created_by
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const result = insertStmt.run(
+      req.user.id,
       receipt_number,
       customer_name.trim(),
       customer_phone.trim(),
@@ -102,13 +104,13 @@ router.post('/', (req, res) => {
       parseFloat(balance_amount) || 0,
       notes.trim(),
       paper_format,
-      req.user?.id || 1
+      req.user.id
     );
 
     logAudit(
-      req.user?.id || 1,
-      req.user?.email || 'kids@udhayam.com',
-      req.user?.role || 'admin',
+      req.user.id,
+      req.user.email,
+      req.user.role,
       'CREATE_RECEIPT',
       'RECEIPT',
       result.lastInsertRowid,
@@ -116,6 +118,7 @@ router.post('/', (req, res) => {
     );
 
     const created = db.prepare('SELECT * FROM customer_receipts WHERE id = ?').get(result.lastInsertRowid);
+    publishSyncEvent({ userId: req.user.id, module: 'receipts', action: 'created', entityId: created.id, sourceDevice: req.headers['x-device-id'] || null });
     res.status(201).json({ success: true, receipt: created });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -125,7 +128,7 @@ router.post('/', (req, res) => {
 // GET /api/receipts/:id/pdf - Stream PDF for receipt
 router.get('/:id/pdf', async (req, res) => {
   try {
-    const receipt = db.prepare('SELECT * FROM customer_receipts WHERE id = ?').get(req.params.id);
+    const receipt = db.prepare('SELECT * FROM customer_receipts WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
     if (!receipt) {
       return res.status(404).json({ error: 'Receipt not found' });
     }
@@ -133,6 +136,8 @@ router.get('/:id/pdf', async (req, res) => {
     const settingsRows = db.prepare('SELECT key, value FROM settings').all();
     const settings = {};
     settingsRows.forEach(r => settings[r.key] = r.value);
+    const userRows = db.prepare('SELECT key, value FROM user_settings WHERE user_id = ?').all(req.user.id);
+    userRows.forEach(r => settings[r.key] = r.value);
 
     const format = req.query.format || receipt.paper_format || 'A4';
     receipt.paper_format = format;
@@ -149,26 +154,27 @@ router.get('/:id/pdf', async (req, res) => {
   }
 });
 
-// DELETE /api/receipts/:id - Delete receipt (admin only)
-router.delete('/:id', requireAdmin, (req, res) => {
+// DELETE /api/receipts/:id - Delete receipt owned by user
+router.delete('/:id', (req, res) => {
   try {
-    const receipt = db.prepare('SELECT * FROM customer_receipts WHERE id = ?').get(req.params.id);
+    const receipt = db.prepare('SELECT * FROM customer_receipts WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
     if (!receipt) {
       return res.status(404).json({ error: 'Receipt not found' });
     }
 
-    db.prepare('DELETE FROM customer_receipts WHERE id = ?').run(req.params.id);
+    db.prepare('DELETE FROM customer_receipts WHERE id = ? AND user_id = ?').run(req.params.id, req.user.id);
 
     logAudit(
-      req.user?.id || 1,
-      req.user?.email || 'kids@udhayam.com',
-      req.user?.role || 'admin',
+      req.user.id,
+      req.user.email,
+      req.user.role,
       'DELETE_RECEIPT',
       'RECEIPT',
       req.params.id,
       `Deleted receipt ${receipt.receipt_number}`
     );
 
+    publishSyncEvent({ userId: req.user.id, module: 'receipts', action: 'deleted', entityId: req.params.id, sourceDevice: req.headers['x-device-id'] || null });
     res.json({ success: true, message: 'Receipt deleted successfully' });
   } catch (err) {
     res.status(500).json({ error: err.message });

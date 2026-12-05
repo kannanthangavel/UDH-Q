@@ -19,6 +19,7 @@ frontend/dist/
 backend/storage/*.sqlite-shm
 backend/storage/*.sqlite-wal
 backend/storage/backups/
+backend/storage/uploads/cloud/
 
 # Vercel & Deploy CLI cache
 .vercel/

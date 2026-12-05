@@ -43,7 +43,7 @@ async function extractTextFromPdf(buffer) {
 /**
  * Parse Optech Quotation Text into Structured UD-QM Format
  */
-function parseOptechText(rawText) {
+function parseOptechText(rawText, options = {}) {
   if (!rawText || !rawText.trim()) {
     return {
       customer: { name: '', phone: '', address: '', gstin: '' },
@@ -486,7 +486,7 @@ function parseOptechText(rawText) {
 
   // Match each raw item against catalogue while preserving authentic Optech rate and quantity
   const matchedLineItems = rawItems.map((raw, idx) => {
-    const matchResult = matchProduct(raw.desc);
+    const matchResult = matchProduct(raw.desc, options);
     const matched = matchResult.matchedProduct;
     const confidence = matchResult.confidence || { score: 0, tier: 'None' };
 
@@ -494,7 +494,7 @@ function parseOptechText(rawText) {
     let sisterSizes = [];
     if (matched && matched.id) {
       try {
-        sisterSizes = getSisterSizes(matched.id) || [];
+        sisterSizes = getSisterSizes(matched, options) || [];
       } catch (e) {}
     }
 
@@ -655,9 +655,9 @@ function parseOptechText(rawText) {
 /**
  * Main Entry Point: Ingest Optech PDF Buffer and return matched UD-QM Quotation
  */
-async function processOptechPdf(buffer) {
+async function processOptechPdf(buffer, options = {}) {
   const extractedText = await extractTextFromPdf(buffer);
-  const parsedData = parseOptechText(extractedText);
+  const parsedData = parseOptechText(extractedText, options);
   return {
     ...parsedData,
     rawExtractedText: extractedText.slice(0, 1500)

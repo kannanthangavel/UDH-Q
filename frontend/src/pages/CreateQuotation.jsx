@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { api, getUploadUrl } from '../api/client';
 import { useAuth } from '../context/AuthContext';
+import { useSync } from '../context/SyncContext';
 import QuotationPdfModal from '../components/QuotationPdfModal';
 import WhatsAppShareModal from '../components/WhatsAppShareModal';
 import EmailShareModal from '../components/EmailShareModal';
@@ -20,7 +21,11 @@ const COMMON_UNITS = ['Nos', 'Ltr', 'Kg', 'Box', 'Bag', 'Can', 'Set', 'Drum', 'R
 
 export default function CreateQuotation({ setActivePage, initialCustomer, importData, onClearImportData, editingQuote, onCancelEdit }) {
   const { user, settings } = useAuth();
+  const { moduleVersions, triggerLocalRefresh } = useSync();
   const draftStorageKey = user?.id ? `udqm_quotation_draft_${user.id}` : null;
+  const draftHydratedRef = useRef(false);
+  const draftVersionRef = useRef(null);
+  const editVersionRef = useRef(null);
 
   // Optech Software PDF Converter Modal
   const [showOptechModal, setShowOptechModal] = useState(false);
@@ -128,11 +133,17 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Initialize customer and product counts
+  // Initialize customer and product counts + refresh on remote sync
   useEffect(() => {
     loadCustomers();
+  }, [moduleVersions.customers]);
+
+  useEffect(() => {
     loadProductCounts();
-  }, []);
+    if (showCatalogDrawer) {
+      fetchCatalogProducts();
+    }
+  }, [moduleVersions.products, moduleVersions.price_list]);
 
   useEffect(() => {
     if (initialCustomer) {
@@ -147,57 +158,106 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
     }
   }, [importData]);
 
-  // Autosave Draft Recovery (only when starting fresh, strictly user-scoped)
+  function applyDraftFields(draft) {
+    if (!draft) return;
+    if (Array.isArray(draft.items)) setItems(draft.items);
+    if (draft.customerName) setCustomerName(draft.customerName);
+    if (draft.customerPhone) setCustomerPhone(draft.customerPhone);
+    if (draft.customerAddress) setCustomerAddress(draft.customerAddress);
+    if (draft.customerGstin) setCustomerGstin(draft.customerGstin);
+    if (draft.paymentTerms) setPaymentTerms(draft.paymentTerms);
+    if (draft.validityDate) setValidityDate(draft.validityDate);
+    if (draft.paperFormat) setPaperFormat(draft.paperFormat);
+    if (draft.notes != null) setNotes(draft.notes);
+    if (draft.discountPercent != null) setDiscountPercent(draft.discountPercent);
+    if (draft.discountAmountManual != null) setDiscountAmountManual(draft.discountAmountManual);
+    if (draft.discountMode) setDiscountMode(draft.discountMode);
+    if (draft.deliveryCharges != null) setDeliveryCharges(draft.deliveryCharges);
+  }
+
+  // Cloud Draft Hydration + One-Time Safe Migration from Legacy localStorage
   useEffect(() => {
-    if (!editingQuote && !initialCustomer && !importData && draftStorageKey) {
+    let cancelled = false;
+    async function hydrateCloudDraft() {
+      if (!user?.id || editingQuote || initialCustomer || importData) {
+        draftHydratedRef.current = true;
+        return;
+      }
       try {
-        const savedDraft = localStorage.getItem(draftStorageKey);
-        if (savedDraft) {
-          const draft = JSON.parse(savedDraft);
-          if (Array.isArray(draft.items) && draft.items.length > 0) {
-            setItems(draft.items);
-            if (draft.customerName) setCustomerName(draft.customerName);
-            if (draft.customerPhone) setCustomerPhone(draft.customerPhone);
-            if (draft.customerAddress) setCustomerAddress(draft.customerAddress);
-            if (draft.customerGstin) setCustomerGstin(draft.customerGstin);
-            if (draft.paymentTerms) setPaymentTerms(draft.paymentTerms);
-            if (draft.validityDate) setValidityDate(draft.validityDate);
-            if (draft.paperFormat) setPaperFormat(draft.paperFormat);
-            if (draft.notes) setNotes(draft.notes);
-            showToast('✓ Restored unsaved draft from your previous session.');
+        const res = await api.getDraft().catch(() => null);
+        if (cancelled) return;
+
+        if (res?.draft && ((Array.isArray(res.draft.items) && res.draft.items.length > 0) || res.draft.customerName)) {
+          applyDraftFields(res.draft);
+          draftVersionRef.current = res.version || 1;
+          try {
+            if (draftStorageKey) localStorage.removeItem(draftStorageKey);
+            localStorage.removeItem('udqm_quotation_draft');
+          } catch {}
+          showToast('✓ Synced quotation draft loaded from cloud.');
+        } else if (draftStorageKey) {
+          const legacyRaw = localStorage.getItem(draftStorageKey);
+          if (legacyRaw) {
+            const legacyDraft = JSON.parse(legacyRaw);
+            if (Array.isArray(legacyDraft?.items) && legacyDraft.items.length > 0) {
+              applyDraftFields(legacyDraft);
+              const saved = await api.saveDraft(legacyDraft).catch(() => null);
+              if (saved?.success) {
+                draftVersionRef.current = saved.version || 1;
+                try {
+                  localStorage.removeItem(draftStorageKey);
+                  localStorage.removeItem('udqm_quotation_draft');
+                } catch {}
+                showToast('✓ Migrated local draft to cloud storage.');
+              }
+            }
           }
         }
       } catch (e) {
-        console.warn('Draft restore error:', e);
+        console.warn('Cloud draft hydrate error:', e);
+      } finally {
+        if (!cancelled) {
+          draftHydratedRef.current = true;
+        }
       }
     }
-  }, [draftStorageKey]);
+    hydrateCloudDraft();
+    return () => { cancelled = true; };
+  }, [user?.id]);
 
-  // Autosave Draft Persist
+  // Cloud Autosave Draft (debounced 700ms -> central backend instead of localStorage)
   useEffect(() => {
-    if (!editingQuote && draftStorageKey) {
-      if (items.length > 0 || customerName.trim()) {
-        const draft = {
-          items,
-          customerName,
-          customerPhone,
-          customerAddress,
-          customerGstin,
-          paymentTerms,
-          validityDate,
-          paperFormat,
-          notes,
-          discountPercent,
-          discountAmountManual,
-          discountMode,
-          deliveryCharges
-        };
-        localStorage.setItem(draftStorageKey, JSON.stringify(draft));
-      } else {
-        localStorage.removeItem(draftStorageKey);
-      }
-    }
-  }, [draftStorageKey, items, customerName, customerPhone, customerAddress, customerGstin, paymentTerms, validityDate, paperFormat, notes, discountPercent, discountAmountManual, discountMode, deliveryCharges, editingQuote]);
+    if (!draftHydratedRef.current || editingQuote || !user?.id) return undefined;
+
+    const timer = setTimeout(async () => {
+      try {
+        if (items.length > 0 || customerName.trim()) {
+          const draft = {
+            items,
+            customerName,
+            customerPhone,
+            customerAddress,
+            customerGstin,
+            paymentTerms,
+            validityDate,
+            paperFormat,
+            notes,
+            discountPercent,
+            discountAmountManual,
+            discountMode,
+            deliveryCharges
+          };
+          const res = await api.saveDraft(draft);
+          if (res?.version) draftVersionRef.current = res.version;
+        } else if (draftVersionRef.current) {
+          await api.clearDraft().catch(() => {});
+          draftVersionRef.current = null;
+        }
+      } catch {}
+    }, 700);
+
+    return () => clearTimeout(timer);
+  }, [user?.id, items, customerName, customerPhone, customerAddress, customerGstin, paymentTerms, validityDate, paperFormat, notes, discountPercent, discountAmountManual, discountMode, deliveryCharges, editingQuote]);
 
   // Unsaved Changes Protection on Browser Close / Refresh
   useEffect(() => {
@@ -214,6 +274,7 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
   // Load existing quotation data when editing
   useEffect(() => {
     if (editingQuote) {
+      editVersionRef.current = editingQuote.version || 1;
       setSelectedCustomerId(editingQuote.customer_id || null);
       setCustomerName(editingQuote.customer_name || '');
       setCustomerPhone(editingQuote.customer_phone || '');
@@ -673,6 +734,8 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
       if (draftStorageKey) localStorage.removeItem(draftStorageKey);
       localStorage.removeItem('udqm_quotation_draft');
     } catch(e) {}
+    draftVersionRef.current = null;
+    api.clearDraft().catch(() => {});
     setCustomerName('');
     setCustomerPhone('');
     setCustomerEmail('');
@@ -765,7 +828,10 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
 
       let res;
       if (editingQuote?.id) {
-        res = await api.updateQuotation(editingQuote.id, payload);
+        res = await api.updateQuotation(editingQuote.id, {
+          ...payload,
+          expected_version: editVersionRef.current
+        });
       } else {
         res = await api.createQuotation(payload);
       }
@@ -775,6 +841,9 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
           if (draftStorageKey) localStorage.removeItem(draftStorageKey);
           localStorage.removeItem('udqm_quotation_draft');
         } catch(e) {}
+        draftVersionRef.current = null;
+        api.clearDraft().catch(() => {});
+        triggerLocalRefresh(['quotations', 'customers', 'draft']);
         const fullQuoteRes = await api.getQuotation(res.id);
         setCreatedQuotation(fullQuoteRes.quotation);
         setShowPdfModal(true);
@@ -783,7 +852,33 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
         }
       }
     } catch (err) {
-      showToast('Error creating quotation: ' + (err.message || 'Failed to save quotation'), true);
+      if (err.status === 409 && err.latestRecord) {
+        const latest = err.latestRecord;
+        setConfirmDialog({
+          isOpen: true,
+          title: 'Quotation Modified on Another Device',
+          message: `This quotation (${latest.quotation_number}) was updated remotely (v${latest.version}). Reload the latest server version before editing further?`,
+          confirmText: 'Load Latest Version',
+          cancelText: 'Keep Editing Mine',
+          type: 'warning',
+          onConfirm: () => {
+            setConfirmDialog(prev => ({ ...prev, isOpen: false }));
+            editVersionRef.current = latest.version || 1;
+            setCustomerName(latest.customer_name || '');
+            setCustomerPhone(latest.customer_phone || '');
+            setCustomerEmail(latest.customer_email || '');
+            setCustomerAddress(latest.customer_address || '');
+            setCustomerGstin(latest.customer_gstin || '');
+            setPaymentTerms(latest.payment_terms || 'Cash');
+            setPaperFormat(latest.paper_format || 'A4');
+            if (latest.notes != null) setNotes(latest.notes);
+            if (Array.isArray(latest.items)) setItems(latest.items);
+            showToast('✓ Loaded latest quotation version from cloud.');
+          }
+        });
+      } else {
+        showToast('Error creating quotation: ' + (err.message || 'Failed to save quotation'), true);
+      }
     } finally {
       setIsSubmitting(false);
     }

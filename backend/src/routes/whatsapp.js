@@ -11,6 +11,7 @@ const {
 } = require('../integrations/whatsapp/whatsapp.webhook');
 const { generateQuotationPdf } = require('../services/pdfService');
 const { getQuotationPdfFilename } = require('../utils/filenameHelper');
+const { getCachedPdf, setCachedPdf } = require('../services/pdfCacheService');
 const { updateIntegrationConfig, getProviderCredentials, recordApiLog } = require('../services/apiRegistryService');
 const { redactSecret } = require('../utils/cryptoSecrets');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
@@ -247,7 +248,14 @@ router.post('/send-pdf', requireAuth, async (req, res) => {
   settingsRows.forEach((r) => { settings[r.key] = r.value; });
 
   try {
-    const pdfBuffer = await generateQuotationPdf(quotationData, settings, null);
+    const cacheKey = quotationId
+      ? `quote:${quotationId}:${quotationData.updated_at || ''}:${quotationData.paper_format || 'A4'}`
+      : `conv:${conversionId}:${quotationData.updated_at || ''}:${quotationData.paper_format || 'A4'}`;
+    let pdfBuffer = getCachedPdf(cacheKey);
+    if (!pdfBuffer) {
+      pdfBuffer = await generateQuotationPdf(quotationData, settings, null);
+      setCachedPdf(cacheKey, pdfBuffer);
+    }
     const filename = getQuotationPdfFilename(quotationData.customer_name || customerName, quotationData.quotation_number);
     const defaultCaption = caption || `Udhayam Agencies Quotation ${quotationData.quotation_number} (Total: ₹${Number(quotationData.grand_total || 0).toFixed(2)})`;
 

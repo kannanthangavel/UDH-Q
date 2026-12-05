@@ -2,17 +2,25 @@ import React, { useState, useEffect } from 'react';
 import { 
   FileSpreadsheet, Upload, Download, Printer, Search, 
   Layers, CheckCircle2, AlertTriangle, FileText, RefreshCw,
-  Clock, Shield, ArrowRight, Eye, Sparkles, Plus, X, Check, Trash2
+  Clock, Shield, ArrowRight, Eye, Sparkles, Plus, X, Check, Trash2, Edit2, Cloud
 } from 'lucide-react';
 import { api, getApiUrl } from '../api/client';
 import { useAuth } from '../context/AuthContext';
+import { useSync } from '../context/SyncContext';
 import ThemedConfirmDialog from '../components/ThemedConfirmDialog';
 
 export default function PriceListAndCatalogue({ onAddToQuote }) {
   const { isAdmin } = useAuth();
+  const { moduleVersions, storageInfo, triggerLocalRefresh } = useSync();
 
   // Active Tab: 'catalogue' | 'pdf' | 'excel-import'
   const [activeTab, setActiveTab] = useState('catalogue');
+
+  // Cloud Price Lists State
+  const [priceLists, setPriceLists] = useState([]);
+  const [activePriceList, setActivePriceList] = useState(null);
+  const [cloudStorageInfo, setCloudStorageInfo] = useState(null);
+  const [loadingPriceLists, setLoadingPriceLists] = useState(false);
 
   // Catalogue State
   const [section, setSection] = useState('PAINTS'); // 'PAINTS' | 'ACCESS'
@@ -24,6 +32,12 @@ export default function PriceListAndCatalogue({ onAddToQuote }) {
   const [totalPages, setTotalPages] = useState(1);
   const [counts, setCounts] = useState({ total: 0, paints: 0, access: 0 });
   const [loadingProducts, setLoadingProducts] = useState(false);
+
+  // Edit Product Modal State (with Optimistic Concurrency version)
+  const [editingProduct, setEditingProduct] = useState(null);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [editError, setEditError] = useState('');
+  const [conflictLatest, setConflictLatest] = useState(null);
 
   // Manual Item Creation Modal State (User Request: "also need Item creation in the Pricelist section")
   const [showAddModal, setShowAddModal] = useState(false);
@@ -75,27 +89,145 @@ export default function PriceListAndCatalogue({ onAddToQuote }) {
     setTimeout(() => setToastMsg(null), 4000);
   }
 
-  // Load product counts on mount
+  // Load counts & cloud price lists on mount / tab change / remote sync
   useEffect(() => {
     loadCounts();
+    loadPriceLists();
     if (activeTab === 'excel-import') {
       loadHistory();
     }
-  }, [activeTab]);
+  }, [activeTab, moduleVersions.price_list, moduleVersions.products]);
 
-  // Load catalogue products
+  // Load catalogue products on filter or remote sync
   useEffect(() => {
     if (activeTab === 'catalogue') {
       loadProducts();
     }
-  }, [section, search, page, pageSize, activeTab]);
+  }, [section, search, page, pageSize, activeTab, moduleVersions.price_list, moduleVersions.products]);
 
   // Load preview for PDF tab
   useEffect(() => {
     if (activeTab === 'pdf') {
       loadPdfPreview();
     }
-  }, [pdfSection, activeTab]);
+  }, [pdfSection, activeTab, moduleVersions.price_list, moduleVersions.products]);
+
+  async function loadPriceLists() {
+    try {
+      setLoadingPriceLists(true);
+      const res = await api.getPriceLists();
+      setPriceLists(res.priceLists || []);
+      setActivePriceList(res.activePriceList || null);
+      if (res.storage) setCloudStorageInfo(res.storage);
+    } catch (e) {
+      console.warn('Failed to load cloud price lists:', e);
+    } finally {
+      setLoadingPriceLists(false);
+    }
+  }
+
+  async function handleDownloadOriginalFile(fileId, filename) {
+    try {
+      await api.downloadStoredFile(fileId, filename || 'price-list.xlsx');
+      showToast(`✓ Downloaded original file "${filename || 'price-list.xlsx'}"`);
+    } catch (err) {
+      showToast('Failed to download original file: ' + err.message, true);
+    }
+  }
+
+  async function handleActivateVersion(list) {
+    try {
+      await api.activatePriceList(list.id);
+      triggerLocalRefresh(['price_list', 'products']);
+      await Promise.all([loadPriceLists(), loadCounts(), loadProducts()]);
+      showToast(`✓ Switched active Price List to "${list.name}" (v${list.version})`);
+    } catch (err) {
+      showToast('Failed to switch version: ' + err.message, true);
+    }
+  }
+
+  function handleDeleteVersion(list) {
+    setConfirmDialog({
+      isOpen: true,
+      title: `Delete Price List v${list.version}`,
+      message: `Delete "${list.name}" (${list.original_filename}) and its ${list.item_count} stored product rows from cloud storage?`,
+      confirmText: 'Delete Version',
+      cancelText: 'Cancel',
+      type: 'danger',
+      onConfirm: async () => {
+        setConfirmDialog(prev => ({ ...prev, isOpen: false }));
+        try {
+          await api.deletePriceList(list.id);
+          triggerLocalRefresh(['price_list', 'products']);
+          await Promise.all([loadPriceLists(), loadCounts(), loadProducts(), loadHistory()]);
+          showToast(`✓ Deleted Price List v${list.version}`);
+        } catch (err) {
+          showToast('Failed to delete Price List: ' + err.message, true);
+        }
+      }
+    });
+  }
+
+  async function handleSaveProductEdit(e) {
+    e.preventDefault();
+    if (!editingProduct) return;
+    if (!editingProduct.item_name?.trim() || isNaN(parseFloat(editingProduct.sale_rate))) {
+      setEditError('Item Name and valid Sale Rate are required.');
+      return;
+    }
+
+    try {
+      setIsSavingEdit(true);
+      setEditError('');
+      setConflictLatest(null);
+      const res = await api.updateProduct(editingProduct.id, {
+        item_name: editingProduct.item_name.trim(),
+        details: editingProduct.details || '',
+        sale_rate: parseFloat(editingProduct.sale_rate),
+        main_unit: editingProduct.main_unit || 'Nos',
+        hsn_sac: editingProduct.hsn_sac || '',
+        section: editingProduct.section || 'PAINTS',
+        expected_version: editingProduct.version
+      });
+      if (res.success) {
+        triggerLocalRefresh(['products']);
+        setEditingProduct(null);
+        await Promise.all([loadProducts(), loadCounts()]);
+        showToast(`✓ Saved & synced "${res.product.item_name}" (₹${Number(res.product.sale_rate).toFixed(2)})`);
+      }
+    } catch (err) {
+      if (err.status === 409 && err.latestRecord) {
+        setConflictLatest(err.latestRecord);
+        setEditError(err.message);
+      } else {
+        setEditError(err.message || 'Failed to update product');
+      }
+    } finally {
+      setIsSavingEdit(false);
+    }
+  }
+
+  function handleDeleteSingleProduct(product) {
+    setConfirmDialog({
+      isOpen: true,
+      title: 'Remove Product',
+      message: `Remove "${product.item_name}" from your active Price List?`,
+      confirmText: 'Remove Product',
+      cancelText: 'Cancel',
+      type: 'danger',
+      onConfirm: async () => {
+        setConfirmDialog(prev => ({ ...prev, isOpen: false }));
+        try {
+          await api.deleteProduct(product.id);
+          triggerLocalRefresh(['products', 'price_list']);
+          await Promise.all([loadProducts(), loadCounts(), loadPriceLists()]);
+          showToast(`✓ Removed "${product.item_name}"`);
+        } catch (err) {
+          showToast('Failed to remove product: ' + err.message, true);
+        }
+      }
+    });
+  }
 
   async function loadCounts() {
     try {
@@ -181,7 +313,8 @@ export default function PriceListAndCatalogue({ onAddToQuote }) {
       });
 
       if (res.success) {
-        setCreateProductSuccess(`Product "${res.product.item_name}" added successfully with S.No #${res.product.s_no}!`);
+        triggerLocalRefresh(['products', 'price_list']);
+        setCreateProductSuccess(`Product "${res.product.item_name}" added & synced with S.No #${res.product.s_no}!`);
         // Reset form
         setNewProduct({
           section: newProduct.section,
@@ -195,11 +328,12 @@ export default function PriceListAndCatalogue({ onAddToQuote }) {
           cost: ''
         });
         loadCounts();
+        loadPriceLists();
         loadProducts();
         setTimeout(() => {
           setCreateProductSuccess('');
           setShowAddModal(false);
-        }, 1500);
+        }, 1200);
       }
     } catch (err) {
       setCreateProductError(err.message || 'Failed to create product');
@@ -245,10 +379,11 @@ export default function PriceListAndCatalogue({ onAddToQuote }) {
       setImportResult(res);
       setPreviewData(null);
       setSelectedFile(null);
-      loadCounts();
-      loadHistory();
+      triggerLocalRefresh(['price_list', 'products']);
+      await Promise.all([loadCounts(), loadPriceLists(), loadHistory(), loadProducts()]);
+      showToast(`✓ Price list v${res.version} saved & synced across your devices!`);
     } catch (err) {
-      setImportError(err.message || 'Failed to commit import');
+      setImportError(err.message || 'Failed to save & sync rate sheet to cloud server');
     } finally {
       setIsCommitting(false);
     }
@@ -344,6 +479,52 @@ export default function PriceListAndCatalogue({ onAddToQuote }) {
               <FileSpreadsheet className="w-3.5 h-3.5" />
               <span>Excel Rate Sheet</span>
             </button>
+          </div>
+        </div>
+
+        {/* Active Cloud Price List Sync Strip */}
+        <div className="mt-4 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
+              <Cloud className="w-3.5 h-3.5" />
+              <span>
+                {activePriceList
+                  ? `Active Price List: ${activePriceList.name} (v${activePriceList.version})`
+                  : 'No Active Cloud Price List'}
+              </span>
+            </span>
+            {activePriceList && (
+              <span className="text-slate-500 font-medium">
+                {activePriceList.item_count?.toLocaleString() || counts.total} items • Synced across devices
+              </span>
+            )}
+            {(cloudStorageInfo || storageInfo) && (
+              <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-600">
+                Storage: {(cloudStorageInfo || storageInfo).label}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center space-x-2">
+            {activePriceList?.file_id && (
+              <button
+                type="button"
+                onClick={() => handleDownloadOriginalFile(activePriceList.file_id, activePriceList.original_filename)}
+                className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold transition-colors cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download Original File</span>
+              </button>
+            )}
+            {priceLists.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('excel-import')}
+                className="inline-flex items-center space-x-1 px-3 py-1.5 rounded-xl bg-[#00545C]/10 hover:bg-[#00545C]/20 text-[#00545C] font-bold transition-colors cursor-pointer"
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>Versions ({priceLists.length})</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -475,19 +656,20 @@ export default function PriceListAndCatalogue({ onAddToQuote }) {
                     <th className="py-3 px-3 text-center w-24">HSN/SAC</th>
                     <th className="py-3 px-3 text-center w-20">Unit</th>
                     <th className="py-3 px-4 text-right w-32">Sale Rate (₹ Incl. GST)</th>
+                    <th className="py-3 px-3 text-center w-24">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {loadingProducts ? (
                     <tr>
-                      <td colSpan={6} className="p-8 text-center text-slate-400">
+                      <td colSpan={7} className="p-8 text-center text-slate-400">
                         Loading products...
                       </td>
                     </tr>
                   ) : products.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="p-8 text-center text-slate-500">
-                        No products found matching "{search}".
+                      <td colSpan={7} className="p-8 text-center text-slate-500">
+                        {search ? `No products found matching "${search}".` : 'No products in your Price List yet. Upload an Excel rate sheet or click "+ Add Product".'}
                       </td>
                     </tr>
                   ) : (
@@ -510,6 +692,30 @@ export default function PriceListAndCatalogue({ onAddToQuote }) {
                         </td>
                         <td className="py-2.5 px-4 text-right font-mono font-black text-[#00545C]">
                           ₹{Number(p.sale_rate).toFixed(2)}
+                        </td>
+                        <td className="py-2.5 px-3 text-center">
+                          <div className="inline-flex items-center space-x-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditError('');
+                                setConflictLatest(null);
+                                setEditingProduct({ ...p });
+                              }}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-[#00545C] hover:bg-emerald-50 cursor-pointer"
+                              title="Edit Product / Rate"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSingleProduct(p)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              title="Remove Product"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))
@@ -884,6 +1090,103 @@ export default function PriceListAndCatalogue({ onAddToQuote }) {
             </div>
           )}
 
+          {/* Cloud Price List Versions Table (Cross-Device Preserved Versions) */}
+          <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+              <div>
+                <h4 className="font-bold text-sm text-slate-900">Cloud Price List Versions</h4>
+                <p className="text-xs text-slate-500">All uploaded versions stored centrally in your account — switch active version or download original files from any device</p>
+              </div>
+              <button
+                onClick={loadPriceLists}
+                className="p-1.5 text-slate-500 hover:text-slate-800 rounded-lg cursor-pointer"
+                title="Refresh Versions"
+              >
+                <RefreshCw className={`w-4 h-4 ${loadingPriceLists ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                    <th className="py-2.5 px-4">Version</th>
+                    <th className="py-2.5 px-4">Price List / File</th>
+                    <th className="py-2.5 px-4 text-center">Status</th>
+                    <th className="py-2.5 px-4 text-right">Products</th>
+                    <th className="py-2.5 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {priceLists.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="p-6 text-center text-slate-400">
+                        No cloud price list versions yet. Upload an Excel sheet above to create v1.
+                      </td>
+                    </tr>
+                  ) : (
+                    priceLists.map((pl) => (
+                      <tr key={pl.id} className="hover:bg-slate-50/80">
+                        <td className="py-2.5 px-4 font-mono font-bold text-[#00545C]">
+                          v{pl.version}
+                        </td>
+                        <td className="py-2.5 px-4">
+                          <div className="font-bold text-slate-900">{pl.name}</div>
+                          <div className="text-[11px] font-mono text-slate-500">{pl.original_filename}</div>
+                        </td>
+                        <td className="py-2.5 px-4 text-center">
+                          {Number(pl.is_active) === 1 ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold uppercase">
+                              Active
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold uppercase">
+                              Archived
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-700">
+                          {Number(pl.item_count || 0).toLocaleString()}
+                        </td>
+                        <td className="py-2.5 px-4 text-right">
+                          <div className="inline-flex items-center space-x-1.5">
+                            {pl.file_id && (
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadOriginalFile(pl.file_id, pl.original_filename)}
+                                className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] cursor-pointer"
+                                title="Download Original File"
+                              >
+                                Download
+                              </button>
+                            )}
+                            {Number(pl.is_active) !== 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleActivateVersion(pl)}
+                                className="px-2.5 py-1 rounded-lg bg-[#00545C] hover:bg-[#0A6D77] text-white font-bold text-[11px] cursor-pointer"
+                              >
+                                Activate
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteVersion(pl)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              title="Delete Version"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           {/* Import History Table */}
           <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
@@ -907,12 +1210,13 @@ export default function PriceListAndCatalogue({ onAddToQuote }) {
                     <th className="py-2.5 px-4">Imported By</th>
                     <th className="py-2.5 px-4">Timestamp</th>
                     <th className="py-2.5 px-4 text-right">Items Imported</th>
+                    <th className="py-2.5 px-4 text-right">Original File</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {importHistory.length === 0 ? (
                     <tr>
-                      <td colSpan={4} className="p-6 text-center text-slate-400">
+                      <td colSpan={5} className="p-6 text-center text-slate-400">
                         No previous imports recorded.
                       </td>
                     </tr>
@@ -930,6 +1234,20 @@ export default function PriceListAndCatalogue({ onAddToQuote }) {
                         </td>
                         <td className="py-2.5 px-4 text-right font-mono font-bold text-emerald-700">
                           {h.rows_imported.toLocaleString()} items
+                        </td>
+                        <td className="py-2.5 px-4 text-right">
+                          {h.file_id ? (
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadOriginalFile(h.file_id, h.filename)}
+                              className="inline-flex items-center space-x-1 text-[#00545C] hover:underline font-bold cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>Download</span>
+                            </button>
+                          ) : (
+                            <span className="text-slate-400">-</span>
+                          )}
                         </td>
                       </tr>
                     ))
@@ -1112,6 +1430,123 @@ export default function PriceListAndCatalogue({ onAddToQuote }) {
 
             </form>
 
+          </div>
+        </div>
+      )}
+
+      {/* Edit Product Modal Dialog (Cloud Synced + Conflict Safe) */}
+      {editingProduct && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-black/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95">
+            <div className="bg-[#00545C] text-white px-6 py-4 flex items-center justify-between">
+              <div className="flex items-center space-x-2">
+                <Edit2 className="w-5 h-5 text-[#7DBA00]" />
+                <h3 className="font-extrabold text-base">Edit Product (v{editingProduct.version || 1})</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingProduct(null)}
+                className="p-1 rounded-lg text-slate-300 hover:text-white hover:bg-white/10"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveProductEdit} className="p-6 space-y-4 text-xs">
+              {editError && (
+                <div className="bg-rose-50 border border-rose-200 text-rose-800 p-3 rounded-xl space-y-2">
+                  <div className="flex items-center space-x-2 font-bold">
+                    <AlertTriangle className="w-4 h-4 flex-shrink-0 text-rose-600" />
+                    <span>{editError}</span>
+                  </div>
+                  {conflictLatest && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingProduct({ ...conflictLatest });
+                        setConflictLatest(null);
+                        setEditError('');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-white border border-rose-300 text-rose-800 font-bold hover:bg-rose-100 cursor-pointer"
+                    >
+                      Load Latest Server Values (₹{Number(conflictLatest.sale_rate).toFixed(2)}, v{conflictLatest.version})
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Item Name <span className="text-rose-500">*</span></label>
+                <input
+                  type="text"
+                  required
+                  value={editingProduct.item_name || ''}
+                  onChange={(e) => setEditingProduct({ ...editingProduct, item_name: e.target.value })}
+                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#00545C]"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Details / Specs</label>
+                <input
+                  type="text"
+                  value={editingProduct.details || ''}
+                  onChange={(e) => setEditingProduct({ ...editingProduct, details: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#00545C]"
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Sale Rate (₹) <span className="text-rose-500">*</span></label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    required
+                    value={editingProduct.sale_rate}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, sale_rate: e.target.value })}
+                    className="w-full px-3 py-2 font-mono font-bold border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#00545C]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Unit</label>
+                  <input
+                    type="text"
+                    value={editingProduct.main_unit || 'Nos'}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, main_unit: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#00545C]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">HSN / SAC</label>
+                  <input
+                    type="text"
+                    value={editingProduct.hsn_sac || ''}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, hsn_sac: e.target.value })}
+                    className="w-full px-3 py-2 font-mono border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#00545C]"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-4 border-t border-slate-100 flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setEditingProduct(null)}
+                  className="px-4 py-2 font-bold text-slate-600 hover:text-slate-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingEdit}
+                  className="flex items-center space-x-1.5 px-6 py-2.5 rounded-xl bg-[#7DBA00] hover:bg-[#8ee000] text-[#003B40] font-black shadow-md cursor-pointer"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>{isSavingEdit ? 'Syncing...' : 'Save & Sync Changes'}</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

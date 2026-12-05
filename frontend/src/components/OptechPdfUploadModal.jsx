@@ -4,8 +4,9 @@ import {
   Download, MessageSquare, ArrowRight, X, Sparkles, Building2,
   ChevronRight, Phone, MapPin, Hash, Calendar, Layers, Check, ShieldCheck, AlertTriangle
 } from 'lucide-react';
-import { api, downloadPdfFromApi } from '../api/client';
+import { api, fetchBinaryPdfBlob, triggerBlobDownload } from '../api/client';
 import { useAuth } from '../context/AuthContext';
+import { useSync } from '../context/SyncContext';
 import { calculateQuotationFinancials } from '../utils/quotationEngine';
 import { toYMDString } from '../utils/dateHelper';
 
@@ -19,6 +20,7 @@ export default function OptechPdfUploadModal({
   onQuotationCreated
 }) {
   const { settings } = useAuth();
+  const { triggerLocalRefresh } = useSync();
   const [file, setFile] = useState(null);
   const [isParsing, setIsParsing] = useState(false);
   const [parseError, setParseError] = useState('');
@@ -40,8 +42,13 @@ export default function OptechPdfUploadModal({
   const [items, setItems] = useState([]);
   const [paperFormat, setPaperFormat] = useState('A4');
   const [isCreatingQuote, setIsCreatingQuote] = useState(false);
+  const [activeAction, setActiveAction] = useState(null);
+  const [statusMessage, setStatusMessage] = useState('');
+  const [actionSuccess, setActionSuccess] = useState('');
 
   const fileInputRef = useRef(null);
+  const generatedCacheRef = useRef(null);
+  const conversionLockRef = useRef(false);
 
   if (!isOpen) return null;
 
@@ -61,6 +68,12 @@ export default function OptechPdfUploadModal({
     setValidityDate(d.toISOString().split('T')[0]);
     setPaymentTerms('Cash');
     setItems([]);
+    setIsCreatingQuote(false);
+    setActiveAction(null);
+    setStatusMessage('');
+    setActionSuccess('');
+    generatedCacheRef.current = null;
+    conversionLockRef.current = false;
   }
 
   function handleSetValidityPreset(days) {
@@ -178,37 +191,79 @@ export default function OptechPdfUploadModal({
   const extractedTotal = parsedData?.totals?.grandTotal != null ? Number(parsedData.totals.grandTotal) : null;
   const hasDiscrepancy = extractedTotal != null && Math.abs(extractedTotal - grandTotal) > 1.0;
 
+  function normalizePhone10(rawPhone) {
+    let digits = String(rawPhone || '').replace(/\D/g, '');
+    if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+    if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
+    return digits;
+  }
+
+  function computeValidityDays(issueDateStr, validDateStr) {
+    const startMs = Date.parse(issueDateStr);
+    const endMs = Date.parse(validDateStr);
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
+      return Math.max(1, Math.round((endMs - startMs) / 86400000));
+    }
+    return 8;
+  }
+
   async function handleConvert(action = 'download') {
-    if (!customerName.trim()) {
-      setParseError('Please enter a customer name for the quotation.');
+    if (conversionLockRef.current || isCreatingQuote || activeAction) return;
+
+    const cleanName = customerName.trim();
+    if (!cleanName) {
+      setParseError('Customer / Firm Name is required before converting.');
       return;
     }
-    if (items.length === 0) {
-      setParseError('At least one line item is required.');
+    if (!Array.isArray(items) || items.length === 0) {
+      setParseError('At least one product line item is required.');
+      return;
+    }
+    const invalidItem = items.find((it) => !(parseFloat(it.quantity) > 0) || parseFloat(it.sale_rate) < 0);
+    if (invalidItem) {
+      setParseError(`Invalid quantity or rate for "${invalidItem.item_name || 'item'}".`);
       return;
     }
 
+    const cleanPhoneDigits = normalizePhone10(customerPhone);
+    if (action === 'share' && cleanPhoneDigits.length !== 10) {
+      setParseError('Please enter a valid 10-digit Customer Phone / WhatsApp number before sharing.');
+      return;
+    }
+    if (customerPhone.trim() && cleanPhoneDigits.length !== 10) {
+      setParseError('Customer Phone number must be a valid 10-digit mobile number (or leave blank when only downloading).');
+      return;
+    }
+
+    const resolvedSourceFilename = String(file?.name || parsedData?.filename || '').trim();
+    const issueDate = quotationDate || new Date().toISOString().split('T')[0];
+    const resolvedValidityDays = computeValidityDays(issueDate, validityDate);
+
     try {
+      conversionLockRef.current = true;
       setIsCreatingQuote(true);
+      setActiveAction(action);
       setParseError('');
+      setActionSuccess('');
+      setStatusMessage('Validating quote data...');
 
       const quotePayload = {
         quotation_number: quotationNumber.trim(),
-        customer_name: customerName.trim(),
+        customer_name: cleanName,
         customer_phone: customerPhone.trim(),
         customer_address: customerAddress.trim(),
         customer_gstin: customerGstin.trim(),
         reference_no: parsedData?.referenceNo || parsedData?.estimateNumber || '',
         payment_terms: (paymentTerms || '').trim() || 'Cash',
         validity_date: validityDate,
-        quotation_date: quotationDate || new Date().toISOString().split('T')[0],
+        quotation_date: issueDate,
         rounded_off: roundOff,
         paper_format: paperFormat,
         subtotal: Math.round(taxableSubtotal * 100) / 100,
         gst_rate: 18,
         gst_amount: Math.round(totalTaxAmount * 100) / 100,
         grand_total: Math.round(grandTotal * 100) / 100,
-        is_tax_inclusive: false, // Optech uses Tax Exclusive breakdown
+        is_tax_inclusive: false,
         notes: (settings?.default_terms && !/7 days/i.test(settings.default_terms))
           ? settings.default_terms
           : DEFAULT_OFFICIAL_TERMS,
@@ -225,23 +280,36 @@ export default function OptechPdfUploadModal({
         }))
       };
 
-      const convPayload = {
+      const payloadSignature = JSON.stringify({
         ...quotePayload,
-        source_type: 'optech_pdf',
-        source_filename: fileName || '',
-        optech_quote_no: parsedData?.referenceNo || quotationNumber.trim(),
-        optech_date: quotePayload.quotation_date,
-        validity_days: validityDays,
-        action_taken: action,
-        origin_screen: 'optech_modal'
-      };
+        source_filename: resolvedSourceFilename,
+        validity_days: resolvedValidityDays
+      });
 
-      const res = await api.createConversion(convPayload);
+      let cached = generatedCacheRef.current;
+      if (!cached || cached.signature !== payloadSignature) {
+        setStatusMessage('Saving conversion & preparing PDF data...');
+        const convPayload = {
+          ...quotePayload,
+          source_type: 'optech_pdf',
+          source_filename: resolvedSourceFilename,
+          source_file_id: parsedData?.source_file_id || null,
+          optech_quote_no: parsedData?.referenceNo || quotationNumber.trim(),
+          optech_date: issueDate,
+          validity_days: resolvedValidityDays,
+          action_taken: action,
+          origin_screen: 'optech_modal'
+        };
 
-      if (res && res.conversion) {
+        const res = await api.createConversion(convPayload);
+        if (!res || !res.conversion) {
+          throw new Error(res?.error || 'Failed to save conversion record.');
+        }
+        triggerLocalRefresh(['conversions']);
+
         const conversionDoc = {
           ...res.conversion,
-          quotation_date: res.conversion.optech_date || quotePayload.quotation_date,
+          quotation_date: res.conversion.optech_date || issueDate,
           validity_date: res.conversion.valid_until || validityDate,
           payment_terms: res.conversion.terms_mode || quotePayload.payment_terms,
           grand_total: res.conversion.total_amount ?? quotePayload.grand_total,
@@ -249,28 +317,72 @@ export default function OptechPdfUploadModal({
           whatsappOnly: true
         };
 
-        if (action === 'download') {
-          const safeCust = (conversionDoc.customer_name || 'Customer').trim().replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-          const safeQuoteNo = (conversionDoc.quotation_number || 'Quote').trim().replace(/[^A-Za-z0-9\-]+/g, '_');
-          const targetFilename = `${safeCust}_${safeQuoteNo}.pdf`;
-          await downloadPdfFromApi(`/conversions/${conversionDoc.id}/pdf?format=${paperFormat}&download=true`, targetFilename);
+        setStatusMessage('Generating PDF...');
+        const safeCust = (conversionDoc.customer_name || 'Customer').trim().replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+        const safeQuoteNo = (conversionDoc.quotation_number || 'Quote').trim().replace(/[^A-Za-z0-9\-]+/g, '_');
+        const fallbackFilename = `${safeCust}_${safeQuoteNo}.pdf`;
+
+        const { blob: pdfBlob, filename: serverFilename } = await fetchBinaryPdfBlob(
+          `/conversions/${conversionDoc.id}/pdf?format=${paperFormat}&download=true`
+        );
+
+        cached = {
+          signature: payloadSignature,
+          conversionDoc,
+          pdfBlob,
+          targetFilename: serverFilename || fallbackFilename
+        };
+        generatedCacheRef.current = cached;
+      }
+
+      if (action === 'download') {
+        setStatusMessage('Preparing download...');
+        triggerBlobDownload(cached.pdfBlob, cached.targetFilename);
+        setActionSuccess(`PDF generated and download started: ${cached.targetFilename}`);
+        return;
+      }
+
+      if (action === 'share') {
+        setStatusMessage('Preparing WhatsApp document...');
+        const waCfg = await api.getWhatsAppConfig().catch(() => null);
+        if (waCfg?.configured && waCfg?.enabled !== false) {
+          setStatusMessage('Dispatching PDF via WhatsApp Business Cloud API...');
+          const sendRes = await api.sendWhatsAppPdf({
+            conversionId: cached.conversionDoc.id,
+            to: `91${cleanPhoneDigits}`,
+            customerName: cleanName,
+            caption: `Udhayam Agencies Quotation ${cached.conversionDoc.quotation_number} (Total: ₹${Number(cached.conversionDoc.grand_total || 0).toFixed(2)})`
+          });
+          setActionSuccess(
+            `Sent to +91 ${cleanPhoneDigits} via WhatsApp Cloud API (Status: ${sendRes.status || 'sent'}${sendRes.wamid ? ` • ID: ${sendRes.wamid}` : ''}).`
+          );
+          return;
         }
 
         if (onQuotationCreated) {
-          onQuotationCreated(conversionDoc, {
-            openWhatsApp: action === 'share',
-            isConversion: true,
-            whatsappOnly: true
-          });
+          onQuotationCreated(
+            {
+              ...cached.conversionDoc,
+              customer_phone: cleanPhoneDigits,
+              preloadedPdfBlob: cached.pdfBlob,
+              preloadedPdfFilename: cached.targetFilename,
+              waFallbackNotice:
+                'WhatsApp Business Cloud API is not configured on the server. Using supported WhatsApp sharing fallback with your generated PDF ready.'
+            },
+            {
+              openWhatsApp: true,
+              isConversion: true,
+              whatsappOnly: true
+            }
+          );
         }
-        onClose();
-        resetAll();
-      } else {
-        setParseError(res.error || 'Failed to convert Optech quotation PDF.');
       }
     } catch (err) {
-      setParseError(err.message || 'Error generating UD-QM quotation.');
+      setParseError(err.message || 'Unable to complete Optech PDF conversion.');
     } finally {
+      conversionLockRef.current = false;
+      setStatusMessage('');
+      setActiveAction(null);
       setIsCreatingQuote(false);
     }
   }
@@ -344,7 +456,7 @@ export default function OptechPdfUploadModal({
         </div>
 
         {/* Modal Body */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6 pb-8 space-y-5">
           
           {/* Error Banner */}
           {parseError && (
@@ -964,50 +1076,85 @@ export default function OptechPdfUploadModal({
 
         </div>
 
-        {/* Modal Footer Actions */}
-        <div className="bg-slate-50 border-t border-slate-200 px-6 py-4 flex flex-wrap items-center justify-between gap-3 flex-shrink-0">
-          <button
-            type="button"
-            onClick={() => { onClose(); resetAll(); }}
-            className="px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer transition-colors"
-          >
-            Cancel
-          </button>
-
-          {parsedData && (
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                disabled={isCreatingQuote}
-                onClick={() => handleConvert('download')}
-                className="inline-flex items-center space-x-1.5 px-4 py-2.5 rounded-xl bg-[#7DBA00] hover:bg-[#8ee000] text-[#003B40] text-xs font-black shadow-md cursor-pointer transition-all transform active:scale-95 disabled:opacity-50"
+        {/* Sticky Bottom CTA Area — Strictly Two Enterprise Actions */}
+        {parsedData && (
+          <div className="sticky bottom-0 z-10 bg-white border-t border-slate-200 px-4 sm:px-6 py-3.5 flex flex-col gap-2.5 flex-shrink-0 shadow-[0_-4px_16px_rgba(15,23,42,0.06)]">
+            {(statusMessage || actionSuccess || parseError) && (
+              <div
+                className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center space-x-2 border ${
+                  parseError
+                    ? 'bg-rose-50 border-rose-200 text-rose-800'
+                    : statusMessage
+                      ? 'bg-slate-50 border-slate-200 text-slate-700'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                }`}
               >
-                {isCreatingQuote ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 animate-spin text-[#003B40]" />
-                    <span>Processing...</span>
-                  </>
+                {parseError ? (
+                  <AlertCircle className="w-3.5 h-3.5 text-rose-600 flex-shrink-0" />
+                ) : statusMessage ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#00545C] flex-shrink-0" />
                 ) : (
-                  <>
-                    <Download className="w-4 h-4 text-[#003B40]" />
-                    <span>Convert & Download PDF</span>
-                  </>
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0" />
                 )}
-              </button>
+                <span className="truncate">{parseError || statusMessage || actionSuccess}</span>
+              </div>
+            )}
 
-              <button
-                type="button"
-                disabled={isCreatingQuote}
-                onClick={() => handleConvert('share')}
-                className="inline-flex items-center space-x-1.5 px-4.5 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#20ba59] text-white text-xs font-black shadow-md cursor-pointer transition-all transform active:scale-95 disabled:opacity-50"
-                title="Convert and share via WhatsApp with attached PDF"
-              >
-                <MessageSquare className="w-4 h-4 text-white" />
-                <span>Convert & Share WhatsApp</span>
-              </button>
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="text-xs text-slate-500 hidden sm:block">
+                <span className="font-semibold text-slate-700">{items.length} items</span>
+                <span className="mx-1.5">•</span>
+                <span>{paperFormat} PDF</span>
+                <span className="mx-1.5">•</span>
+                <span className="font-mono font-bold text-[#00545C]">
+                  ₹{grandTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </div>
+
+              <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2.5 sm:ml-auto w-full sm:w-auto">
+                <button
+                  type="button"
+                  disabled={isCreatingQuote}
+                  onClick={() => handleConvert('share')}
+                  className="inline-flex items-center justify-center space-x-2 min-h-[44px] px-5 py-2.5 rounded-xl border border-emerald-600 bg-white hover:bg-emerald-50 text-emerald-800 text-xs sm:text-sm font-bold shadow-xs cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                  title="Generate PDF and share via WhatsApp"
+                >
+                  {activeAction === 'share' ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin text-emerald-700 flex-shrink-0" />
+                      <span>Preparing WhatsApp...</span>
+                    </>
+                  ) : (
+                    <>
+                      <MessageSquare className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+                      <span>Convert & Share WhatsApp</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isCreatingQuote}
+                  onClick={() => handleConvert('download')}
+                  className="inline-flex items-center justify-center space-x-2 min-h-[44px] px-6 py-2.5 rounded-xl bg-[#00545C] hover:bg-[#003B40] text-white text-xs sm:text-sm font-extrabold shadow-sm cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                  title="Generate and download official quotation PDF"
+                >
+                  {activeAction === 'download' ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin text-[#7DBA00] flex-shrink-0" />
+                      <span>Generating PDF...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Download className="w-4 h-4 text-[#7DBA00] flex-shrink-0" />
+                      <span>Convert & Download PDF</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
-          )}
-        </div>
+          </div>
+        )}
 
       </div>
     </div>

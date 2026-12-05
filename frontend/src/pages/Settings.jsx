@@ -5,9 +5,11 @@ import {
 } from 'lucide-react';
 import { api, getUploadUrl } from '../api/client';
 import { useAuth } from '../context/AuthContext';
+import { useSync } from '../context/SyncContext';
 
 export default function Settings() {
-  const { user, settings: authSettings, refreshSettings, updateLocalSettings, updateUser, changePassword } = useAuth();
+  const { user, isAdmin, settings: authSettings, refreshSettings, updateLocalSettings, updateUser, changePassword } = useAuth();
+  const { triggerLocalRefresh, moduleVersions } = useSync();
 
   const [activeTab, setActiveTab] = useState('company'); // 'company' | 'banking' | 'defaults' | 'security' | 'cloudflare'
 
@@ -86,7 +88,7 @@ export default function Settings() {
 
   useEffect(() => {
     loadSettingsData();
-  }, [authSettings]);
+  }, [authSettings, moduleVersions.settings]);
 
   function loadSettingsData() {
     if (authSettings) {
@@ -130,10 +132,20 @@ export default function Settings() {
         setLogoFile(null);
         setLogoPreviewUrl('');
       }
-      await api.updateSettings(formData);
+      if (isAdmin) {
+        await api.updateSettings(formData);
+      } else {
+        await api.savePreferences({
+          default_paper_format: formData.default_paper_format,
+          default_validity_days: formData.default_validity_days,
+          default_gst_rate: formData.default_gst_rate,
+          default_terms: formData.default_terms
+        });
+      }
       updateLocalSettings(formData);
       await refreshSettings();
-      showToast('Settings saved successfully');
+      triggerLocalRefresh(['settings']);
+      showToast('Settings saved & synced across devices');
     } catch (err) {
       showToast('Failed to save settings: ' + err.message, true);
     } finally {
@@ -232,14 +244,28 @@ export default function Settings() {
         email: profileForm.email.trim(),
         phone: profileForm.phone.trim(),
         division: profileForm.division.trim(),
-        designation: profileForm.designation.trim()
+        designation: profileForm.designation.trim(),
+        expected_version: user?.version
       });
       if (res?.user) {
         updateUser(res.user);
       }
+      triggerLocalRefresh(['profile']);
       showToast('Profile saved permanently across sessions & devices');
     } catch (err) {
-      showToast(err.message || 'Failed to update profile', true);
+      if (err.status === 409 && err.latestRecord) {
+        updateUser(err.latestRecord);
+        setProfileForm({
+          name: err.latestRecord.name || '',
+          email: err.latestRecord.email || '',
+          phone: err.latestRecord.phone || '',
+          division: err.latestRecord.division || 'Paint Division',
+          designation: err.latestRecord.designation || ''
+        });
+        showToast('Profile was updated on another device — latest values loaded.', true);
+      } else {
+        showToast(err.message || 'Failed to update profile', true);
+      }
     } finally {
       setIsSavingProfile(false);
     }

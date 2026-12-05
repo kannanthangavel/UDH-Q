@@ -4,22 +4,23 @@ const { db, logAudit } = require('../db/database');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 
 router.use(requireAuth);
-const { 
-  ALERT_TARGET_NUMBERS, 
-  formatSupplierAlertMessage, 
-  checkAndGetDueBills, 
-  recordAlertSent 
+const {
+  ALERT_TARGET_NUMBERS,
+  formatSupplierAlertMessage,
+  checkAndGetDueBills,
+  recordAlertSent
 } = require('../services/supplierAlertService');
+const { publishSyncEvent } = require('../services/syncService');
 
-// GET /api/supplier-bills - List supplier bills
+// GET /api/supplier-bills - List supplier bills scoped to user
 router.get('/', (req, res) => {
   try {
     const { search = '', status = 'all', page = 1, limit = 20 } = req.query;
     const offset = (Math.max(1, parseInt(page, 10)) - 1) * parseInt(limit, 10);
     const searchTerm = `%${search.trim()}%`;
 
-    let whereClause = '(supplier_name LIKE ? OR bill_number LIKE ?)';
-    const params = [searchTerm, searchTerm];
+    let whereClause = 'user_id = ? AND (supplier_name LIKE ? OR bill_number LIKE ?)';
+    const params = [req.user.id, searchTerm, searchTerm];
 
     if (status !== 'all') {
       whereClause += ' AND status = ?';
@@ -59,7 +60,7 @@ router.get('/', (req, res) => {
 // GET /api/supplier-bills/due-alerts - Get bills due tomorrow or overdue
 router.get('/due-alerts', (req, res) => {
   try {
-    const dueBills = checkAndGetDueBills();
+    const dueBills = (checkAndGetDueBills() || []).filter((b) => !b.user_id || Number(b.user_id) === Number(req.user.id));
     res.json({ dueBills, targetNumbers: ALERT_TARGET_NUMBERS });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -108,12 +109,13 @@ router.post('/', (req, res) => {
 
     const insertStmt = db.prepare(`
       INSERT INTO supplier_bills (
-        supplier_name, bill_number, bill_date, due_date,
+        user_id, supplier_name, bill_number, bill_date, due_date,
         bill_amount, paid_amount, status, notes, created_by
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const result = insertStmt.run(
+      req.user.id,
       supplier_name.trim(),
       bill_number.trim(),
       bill_date,
@@ -122,13 +124,13 @@ router.post('/', (req, res) => {
       parsedPaid,
       status,
       notes.trim(),
-      req.user?.id || 1
+      req.user.id
     );
 
     logAudit(
-      req.user?.id || 1,
-      req.user?.email || 'kids@udhayam.com',
-      req.user?.role || 'admin',
+      req.user.id,
+      req.user.email,
+      req.user.role,
       'CREATE_SUPPLIER_BILL',
       'SUPPLIER_BILL',
       result.lastInsertRowid,
@@ -136,6 +138,7 @@ router.post('/', (req, res) => {
     );
 
     const created = db.prepare('SELECT * FROM supplier_bills WHERE id = ?').get(result.lastInsertRowid);
+    publishSyncEvent({ userId: req.user.id, module: 'supplier_bills', action: 'created', entityId: created.id, sourceDevice: req.headers['x-device-id'] || null });
     res.status(201).json({ success: true, bill: created });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -145,7 +148,7 @@ router.post('/', (req, res) => {
 // PUT /api/supplier-bills/:id - Update purchase bill or record payment
 router.put('/:id', (req, res) => {
   try {
-    const bill = db.prepare('SELECT * FROM supplier_bills WHERE id = ?').get(req.params.id);
+    const bill = db.prepare('SELECT * FROM supplier_bills WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
     if (!bill) {
       return res.status(404).json({ error: 'Purchase bill not found' });
     }
@@ -180,7 +183,7 @@ router.put('/:id', (req, res) => {
       UPDATE supplier_bills
       SET supplier_name = ?, bill_number = ?, bill_date = ?, due_date = ?,
           bill_amount = ?, paid_amount = ?, status = ?, notes = ?, updated_at = datetime('now')
-      WHERE id = ?
+      WHERE id = ? AND user_id = ?
     `).run(
       supplier_name.trim(),
       bill_number.trim(),
@@ -190,10 +193,12 @@ router.put('/:id', (req, res) => {
       parsedPaid,
       finalStatus,
       (notes || '').trim(),
-      req.params.id
+      req.params.id,
+      req.user.id
     );
 
     const updated = db.prepare('SELECT * FROM supplier_bills WHERE id = ?').get(req.params.id);
+    publishSyncEvent({ userId: req.user.id, module: 'supplier_bills', action: 'updated', entityId: updated.id, sourceDevice: req.headers['x-device-id'] || null });
     res.json({ success: true, bill: updated });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -203,7 +208,7 @@ router.put('/:id', (req, res) => {
 // POST /api/supplier-bills/:id/send-alert - Generate WhatsApp alert dispatches
 router.post('/:id/send-alert', (req, res) => {
   try {
-    const bill = db.prepare('SELECT * FROM supplier_bills WHERE id = ?').get(req.params.id);
+    const bill = db.prepare('SELECT * FROM supplier_bills WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
     if (!bill) {
       return res.status(404).json({ error: 'Purchase bill not found' });
     }
@@ -218,9 +223,9 @@ router.post('/:id/send-alert', (req, res) => {
     }));
 
     logAudit(
-      req.user?.id || 1,
-      req.user?.email || 'kids@udhayam.com',
-      req.user?.role || 'admin',
+      req.user.id,
+      req.user.email,
+      req.user.role,
       'SEND_SUPPLIER_ALERT',
       'SUPPLIER_BILL',
       bill.id,
@@ -240,25 +245,26 @@ router.post('/:id/send-alert', (req, res) => {
 });
 
 // DELETE /api/supplier-bills/:id - Delete purchase bill
-router.delete('/:id', requireAdmin, (req, res) => {
+router.delete('/:id', (req, res) => {
   try {
-    const bill = db.prepare('SELECT * FROM supplier_bills WHERE id = ?').get(req.params.id);
+    const bill = db.prepare('SELECT * FROM supplier_bills WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
     if (!bill) {
       return res.status(404).json({ error: 'Purchase bill not found' });
     }
 
-    db.prepare('DELETE FROM supplier_bills WHERE id = ?').run(req.params.id);
+    db.prepare('DELETE FROM supplier_bills WHERE id = ? AND user_id = ?').run(req.params.id, req.user.id);
 
     logAudit(
-      req.user?.id || 1,
-      req.user?.email || 'kids@udhayam.com',
-      req.user?.role || 'admin',
+      req.user.id,
+      req.user.email,
+      req.user.role,
       'DELETE_SUPPLIER_BILL',
       'SUPPLIER_BILL',
       req.params.id,
       `Deleted purchase bill ${bill.supplier_name} - ${bill.bill_number}`
     );
 
+    publishSyncEvent({ userId: req.user.id, module: 'supplier_bills', action: 'deleted', entityId: req.params.id, sourceDevice: req.headers['x-device-id'] || null });
     res.json({ success: true, message: 'Purchase bill deleted successfully' });
   } catch (err) {
     res.status(500).json({ error: err.message });

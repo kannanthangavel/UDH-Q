@@ -4,7 +4,7 @@ import {
   FileText, Download, Share2, CheckCircle2, ArrowRight, Loader2, Sparkles,
   Smartphone, Monitor, Send
 } from 'lucide-react';
-import { api, getQuickDownloadUrl, downloadPdfFromApi, fetchBinaryPdfBlob } from '../api/client';
+import { api, getQuickDownloadUrl, downloadPdfFromApi, fetchBinaryPdfBlob, triggerBlobDownload } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { formatToDMY } from '../utils/dateHelper';
 
@@ -76,6 +76,7 @@ export default function WhatsAppShareModal({ quotation, onClose, onShared }) {
   const [shareSuccessNotice, setShareSuccessNotice] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
   const [canShareFiles, setCanShareFiles] = useState(false);
+  const pdfFormat = quotation.paper_format || 'A4';
   const isConversionDoc = Boolean(quotation?.isConversion || quotation?.source_type === 'optech_pdf' || quotation?.whatsappOnly);
   const pdfApiPath = isConversionDoc
     ? `/conversions/${quotation.id}/pdf?format=${pdfFormat}&download=true`
@@ -114,11 +115,10 @@ export default function WhatsAppShareModal({ quotation, onClose, onShared }) {
   const quoteDateFormatted = formatToDMY(quotation.quotation_date) || formatToDMY(new Date());
   const validTillFormatted = formatToDMY(quotation.validity_date, quotation.quotation_date, 7);
 
-  const pdfFormat = quotation.paper_format || 'A4';
   const cleanCustomerName = (quotation.customer_name || 'Customer').trim().replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
   const cleanQuoteNum = (quotation.quotation_number || 'Quote').trim().replace(/[^A-Za-z0-9\-]+/g, '_');
-  const targetPdfFilename = `${cleanCustomerName}_${cleanQuoteNum}.pdf`;
-  const pdfDownloadUrl = getQuickDownloadUrl('quote', quotation.id || quotation.quotation_number);
+  const targetPdfFilename = quotation.preloadedPdfFilename || `${cleanCustomerName}_${cleanQuoteNum}.pdf`;
+  const pdfDownloadUrl = getQuickDownloadUrl(isConversionDoc ? 'conversion' : 'quote', quotation.id || quotation.quotation_number);
 
   // EXACT OFFICIAL MESSAGE REQUESTED BY USER
   const officialQuotationMessage = 
@@ -209,18 +209,25 @@ Thank you! UDHAYAM AGENCIES`
     setTimeout(() => setCopied(false), 2000);
   }
 
+  async function resolveVerifiedPdf() {
+    if (quotation?.preloadedPdfBlob && quotation.preloadedPdfBlob.size > 100) {
+      return { blob: quotation.preloadedPdfBlob, filename: targetPdfFilename };
+    }
+    const { blob, filename } = await fetchBinaryPdfBlob(pdfApiPath);
+    return { blob, filename: filename || targetPdfFilename };
+  }
+
   /**
    * 1-Click Native Share with PDF Document File Attached
-   * Compulsory document attachment with zero manual uploading or selecting
+   * Reuses preloaded PDF blob when already generated
    */
   async function handleShareWithPdfFile() {
     setErrorMessage('');
     setIsSharingNative(true);
 
     try {
-      // 1. Fetch official PDF document buffer securely
-      const { blob: pdfBlob } = await fetchBinaryPdfBlob(pdfApiPath);
-      const pdfFile = new File([pdfBlob], targetPdfFilename, { type: 'application/pdf' });
+      const { blob: pdfBlob, filename: pdfName } = await resolveVerifiedPdf();
+      const pdfFile = new File([pdfBlob], pdfName, { type: 'application/pdf' });
 
       const recordShared = () => {
         const task = isConversionDoc
@@ -229,33 +236,30 @@ Thank you! UDHAYAM AGENCIES`
         task.catch(() => {});
       };
 
-      // 2. Check if device supports Web Share API with files (Android, iOS, macOS/Windows Edge)
       if (typeof navigator !== 'undefined' && navigator.canShare && navigator.canShare({ files: [pdfFile] })) {
         await navigator.share({
           title: `Quotation ${quotation.quotation_number}`,
           text: nativeFileCaption,
           files: [pdfFile]
         });
-        setShareSuccessNotice('Quotation and PDF document shared via WhatsApp!');
+        setShareSuccessNotice('Opened device share sheet with PDF attached (Cloud API delivery receipts are not active in fallback mode).');
         recordShared();
         if (onShared) onShared();
         return;
       }
 
-      // 3. Fallback: If device supports text share
       if (typeof navigator !== 'undefined' && navigator.share) {
         await navigator.share({
           title: `Quotation ${quotation.quotation_number}`,
           text: message || officialQuotationMessage,
           url: pdfDownloadUrl
         });
-        setShareSuccessNotice('Quotation shared via WhatsApp!');
+        setShareSuccessNotice('Opened device share sheet with quotation link.');
         recordShared();
         if (onShared) onShared();
         return;
       }
 
-      // 4. Fallback for Desktop browser without native share: open WhatsApp Web
       handleShareToWhatsApp('web');
     } catch (err) {
       if (err.name !== 'AbortError') {
@@ -283,7 +287,7 @@ Thank you! UDHAYAM AGENCIES`
         customerName: quotation.customer_name || '',
         caption: nativeFileCaption
       });
-      setShareSuccessNotice(res.message || `Sent PDF via WhatsApp Business Cloud API (${res.wamid || 'queued'})`);
+      setShareSuccessNotice(res.message || `Sent PDF via WhatsApp Business Cloud API (${res.wamid || 'sent'})`);
       if (onShared) onShared();
     } catch (err) {
       setErrorMessage(err.message || 'WhatsApp Cloud API dispatch failed.');
@@ -293,7 +297,7 @@ Thank you! UDHAYAM AGENCIES`
   }
 
   /**
-   * WhatsApp Web / App Direct Chat Handler
+   * WhatsApp Web / App Direct Chat Handler (Fallback when Cloud API is not configured)
    */
   function handleShareToWhatsApp(channel = 'web') {
     setErrorMessage('');
@@ -316,15 +320,16 @@ Thank you! UDHAYAM AGENCIES`
       targetUrl = `https://wa.me/${recipient}?text=${encodedText}`;
     }
 
-    // 1. MUST EXECUTE SYNCHRONOUSLY FIRST to guarantee browser popup blocker will not block it
     window.open(targetUrl, '_blank', 'noopener,noreferrer');
 
-    // 2. Reliable authenticated blob download (never opens broken raw /api URL)
-    downloadPdfFromApi(pdfApiPath, targetPdfFilename)
-      .then(() => setPdfDownloadedNotice(true))
+    resolveVerifiedPdf()
+      .then(({ blob, filename }) => {
+        triggerBlobDownload(blob, filename);
+        setPdfDownloadedNotice(true);
+        setShareSuccessNotice(`Opened WhatsApp chat for +${recipient} and downloaded PDF (${filename}). Note: WhatsApp Web does not confirm delivery.`);
+      })
       .catch((e) => console.warn('PDF auto-download notice:', e));
 
-    // 3. Asynchronously audit share event
     const shareTask = isConversionDoc
       ? api.markConversionShared(quotation.id)
       : api.auditShare(quotation.id, 'whatsapp', `+${recipient}`);
@@ -337,7 +342,11 @@ Thank you! UDHAYAM AGENCIES`
     try {
       setIsDownloadingPdf(true);
       setErrorMessage('');
-      await downloadPdfFromApi(pdfApiPath, targetPdfFilename);
+      if (quotation?.preloadedPdfBlob && quotation.preloadedPdfBlob.size > 100) {
+        triggerBlobDownload(quotation.preloadedPdfBlob, targetPdfFilename);
+      } else {
+        await downloadPdfFromApi(pdfApiPath, targetPdfFilename);
+      }
       setPdfDownloadedNotice(true);
     } catch (err) {
       setErrorMessage('Error downloading PDF: ' + err.message);
@@ -386,6 +395,13 @@ Thank you! UDHAYAM AGENCIES`
             <div className="bg-emerald-50 border border-emerald-300 text-emerald-900 px-4 py-3 rounded-xl flex items-center space-x-2 text-xs font-bold animate-in fade-in">
               <CheckCircle2 className="w-5 h-5 text-emerald-600 flex-shrink-0" />
               <span>{typeof shareSuccessNotice === 'string' ? shareSuccessNotice : 'Quotation and PDF document successfully shared to WhatsApp!'}</span>
+            </div>
+          )}
+
+          {quotation.waFallbackNotice && (
+            <div className="bg-amber-50 border border-amber-200 text-amber-900 px-4 py-3 rounded-xl flex items-start space-x-2 text-xs font-semibold">
+              <AlertCircle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
+              <span>{quotation.waFallbackNotice}</span>
             </div>
           )}
 

@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { db, logAudit } = require('../db/database');
 const { requireAuth } = require('../middleware/auth');
+const { publishSyncEvent } = require('../services/syncService');
 
 // GET /api/customers - List user-owned customers with search & quote counts
 router.get('/', requireAuth, (req, res) => {
@@ -52,8 +53,8 @@ router.post('/', requireAuth, (req, res) => {
   }
 
   const result = db.prepare(`
-    INSERT INTO customers (user_id, name, phone, email, address, gstin)
-    VALUES (?, ?, ?, ?, ?, ?)
+    INSERT INTO customers (user_id, name, phone, email, address, gstin, version)
+    VALUES (?, ?, ?, ?, ?, ?, 1)
   `).run(userId, name.trim(), phone.trim(), email.trim(), address.trim(), (gstin || '').trim());
 
   logAudit(
@@ -66,23 +67,25 @@ router.post('/', requireAuth, (req, res) => {
     `Added new customer ${name} (${phone})`
   );
 
+  const created = db.prepare('SELECT * FROM customers WHERE id = ?').get(result.lastInsertRowid);
+  publishSyncEvent({
+    userId,
+    module: 'customers',
+    action: 'created',
+    entityId: created.id,
+    version: created.version || 1,
+    sourceDevice: req.headers['x-device-id'] || null
+  });
+
   res.json({
     success: true,
-    customer: {
-      id: result.lastInsertRowid,
-      user_id: userId,
-      name: name.trim(),
-      phone: phone.trim(),
-      email: email.trim(),
-      address: address.trim(),
-      gstin: (gstin || '').trim()
-    }
+    customer: created
   });
 });
 
-// PUT /api/customers/:id - Update user-owned customer
+// PUT /api/customers/:id - Update user-owned customer with optimistic concurrency check
 router.put('/:id', requireAuth, (req, res) => {
-  const { name, phone, email = '', address = '', gstin = '' } = req.body;
+  const { name, phone, email = '', address = '', gstin = '', expected_version } = req.body;
   const userId = req.user.id;
 
   if (!name || !name.trim()) {
@@ -92,15 +95,28 @@ router.put('/:id', requireAuth, (req, res) => {
     return res.status(400).json({ error: 'Customer phone number is required' });
   }
 
-  const info = db.prepare(`
+  const existing = db.prepare('SELECT * FROM customers WHERE id = ? AND user_id = ?').get(req.params.id, userId);
+  if (!existing) {
+    return res.status(404).json({ error: 'Customer not found' });
+  }
+
+  if (expected_version != null && Number(expected_version) !== Number(existing.version || 1)) {
+    return res.status(409).json({
+      error: 'Customer details were modified on another device. Latest data loaded.',
+      code: 'VERSION_CONFLICT',
+      latestRecord: existing
+    });
+  }
+
+  db.prepare(`
     UPDATE customers
-    SET name = ?, phone = ?, email = ?, address = ?, gstin = ?, updated_at = datetime('now')
+    SET name = ?, phone = ?, email = ?, address = ?, gstin = ?,
+        version = COALESCE(version, 1) + 1,
+        updated_at = datetime('now')
     WHERE id = ? AND user_id = ?
   `).run(name.trim(), phone.trim(), email.trim(), address.trim(), (gstin || '').trim(), req.params.id, userId);
 
-  if (info.changes === 0) {
-    return res.status(404).json({ error: 'Customer not found' });
-  }
+  const updated = db.prepare('SELECT * FROM customers WHERE id = ?').get(req.params.id);
 
   logAudit(
     userId,
@@ -112,7 +128,16 @@ router.put('/:id', requireAuth, (req, res) => {
     `Updated customer details for ${name}`
   );
 
-  res.json({ success: true, message: 'Customer updated successfully' });
+  publishSyncEvent({
+    userId,
+    module: 'customers',
+    action: 'updated',
+    entityId: updated.id,
+    version: updated.version || 1,
+    sourceDevice: req.headers['x-device-id'] || null
+  });
+
+  res.json({ success: true, customer: updated, message: 'Customer updated successfully' });
 });
 
 // GET /api/customers/:id/quotations - Get quotation history for user-owned customer
@@ -140,6 +165,7 @@ router.delete('/reset', requireAuth, (req, res) => {
     ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')
   `).run();
   logAudit(userId, req.user.email, req.user.role, 'RESET_CUSTOMERS', 'CUSTOMER', userId, `Cleared ${deletedCount} customer(s)`);
+  publishSyncEvent({ userId, module: 'customers', action: 'reset', sourceDevice: req.headers['x-device-id'] || null });
   res.json({ success: true, deletedCount, message: `Cleared ${deletedCount} customer(s)` });
 });
 
@@ -165,6 +191,8 @@ router.delete('/:id', requireAuth, (req, res) => {
     customerId,
     `Deleted customer ${customer.name} (${customer.phone}). Had ${quoteCount} linked quotations.`
   );
+
+  publishSyncEvent({ userId, module: 'customers', action: 'deleted', entityId: customerId, sourceDevice: req.headers['x-device-id'] || null });
 
   res.json({
     success: true,

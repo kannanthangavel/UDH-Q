@@ -3,6 +3,7 @@ import { request } from './apiClient';
 export const settingsApi = {
   getSettings: () => request('/settings'),
   updateSettings: (settings) => request('/settings', { method: 'POST', body: JSON.stringify(settings) }),
+  savePreferences: (preferences) => request('/settings/preferences', { method: 'POST', body: JSON.stringify(preferences) }),
   uploadLogo: (formData) => request('/settings/logo', { method: 'POST', body: formData }),
   resetLogo: () => request('/settings/logo', { method: 'DELETE' }),
   uploadQrCode: (formData) => request('/settings/qr-code', { method: 'POST', body: formData }),
@@ -17,7 +18,7 @@ export const dashboardApi = {
 
 export const importsApi = {
   previewRateSheet: (formData) => request('/imports/preview', { method: 'POST', body: formData }),
-  commitImport: (previewId) => request('/imports/commit', { method: 'POST', body: JSON.stringify({ previewId }) }),
+  commitImport: (previewId, name = '') => request('/imports/commit', { method: 'POST', body: JSON.stringify({ previewId, ...(name ? { name } : {}) }) }),
   getImportHistory: () => request('/imports/history'),
   seedOfficialRates: () => request('/imports/seed-official', { method: 'POST' })
 };

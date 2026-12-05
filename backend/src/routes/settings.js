@@ -7,6 +7,8 @@ const crypto = require('crypto');
 const { db, logAudit } = require('../db/database');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { getUploadsSubdir } = require('../utils/storagePaths');
+const { storeUploadedFile } = require('../services/cloudFileService');
+const { publishSyncEvent } = require('../services/syncService');
 
 router.use(requireAuth);
 
@@ -62,12 +64,55 @@ const uploadQr = multer({
   }
 });
 
-// GET /api/settings - Get all application settings
+// GET /api/settings - Get global settings merged with user's synced personal preferences
 router.get('/', (req, res) => {
   const rows = db.prepare('SELECT key, value FROM settings').all();
   const settings = {};
   rows.forEach(r => settings[r.key] = r.value);
-  res.json({ settings });
+
+  const userRows = db.prepare('SELECT key, value FROM user_settings WHERE user_id = ?').all(req.user.id);
+  const userPreferences = {};
+  userRows.forEach(r => {
+    settings[r.key] = r.value;
+    userPreferences[r.key] = r.value;
+  });
+
+  res.json({ settings, userPreferences });
+});
+
+// POST /api/settings/preferences - Save personal user preferences synced across all user's devices
+router.post('/preferences', (req, res) => {
+  const updates = req.body;
+  if (!updates || typeof updates !== 'object') {
+    return res.status(400).json({ error: 'Preferences object required' });
+  }
+
+  const upsertUser = db.prepare(`
+    INSERT INTO user_settings (user_id, key, value, updated_at)
+    VALUES (?, ?, ?, datetime('now'))
+    ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
+  `);
+
+  const tx = db.transaction(() => {
+    for (const [key, value] of Object.entries(updates)) {
+      upsertUser.run(req.user.id, key, String(value ?? ''));
+    }
+  });
+  tx();
+
+  const userRows = db.prepare('SELECT key, value FROM user_settings WHERE user_id = ?').all(req.user.id);
+  const userPreferences = {};
+  userRows.forEach(r => { userPreferences[r.key] = r.value; });
+
+  publishSyncEvent({
+    userId: req.user.id,
+    module: 'settings',
+    action: 'preferences_updated',
+    entityId: req.user.id,
+    sourceDevice: req.headers['x-device-id'] || null
+  });
+
+  res.json({ success: true, userPreferences, message: 'Preferences synced successfully' });
 });
 
 // POST /api/settings - Update application settings (Admin only)
@@ -101,10 +146,19 @@ router.post('/', requireAdmin, (req, res) => {
 
   transaction();
 
-  // Return full updated settings
   const rows = db.prepare('SELECT key, value FROM settings').all();
   const settings = {};
   rows.forEach(r => settings[r.key] = r.value);
+  const userRows = db.prepare('SELECT key, value FROM user_settings WHERE user_id = ?').all(req.user.id);
+  userRows.forEach(r => settings[r.key] = r.value);
+
+  publishSyncEvent({
+    userId: req.user.id,
+    module: 'settings',
+    action: 'updated',
+    entityId: 'general',
+    sourceDevice: req.headers['x-device-id'] || null
+  });
 
   res.json({ success: true, settings, message: 'Settings updated successfully' });
 });
@@ -131,19 +185,28 @@ const qrUploadMiddleware = (req, res, next) => {
 };
 
 // POST /api/settings/logo - Upload company logo / profile image
-router.post('/logo', requireAdmin, logoUploadMiddleware, (req, res) => {
+router.post('/logo', requireAdmin, logoUploadMiddleware, async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ error: 'Please choose an image file to upload.' });
   }
 
   const filename = req.file.filename;
   let base64Data = '';
+  let storedLogo = null;
   try {
     const fileBuf = fs.readFileSync(req.file.path);
     const mime = req.file.mimetype || 'image/png';
     base64Data = `data:${mime};base64,${fileBuf.toString('base64')}`;
+    storedLogo = await storeUploadedFile({
+      userId: req.user.id,
+      category: 'branding_logo',
+      buffer: fileBuf,
+      originalFilename: req.file.originalname || filename,
+      mimeType: mime,
+      version: 1
+    });
   } catch (err) {
-    console.warn('Failed to convert logo to base64:', err.message);
+    console.warn('Failed to persist logo:', err.message);
   }
 
   const upsert = db.prepare(`
@@ -156,6 +219,9 @@ router.post('/logo', requireAdmin, logoUploadMiddleware, (req, res) => {
   if (base64Data) {
     upsert.run('company_logo_data', base64Data);
   }
+  if (storedLogo?.id) {
+    upsert.run('company_logo_file_id', String(storedLogo.id));
+  }
 
   logAudit(
     req.user?.id || 1,
@@ -167,11 +233,13 @@ router.post('/logo', requireAdmin, logoUploadMiddleware, (req, res) => {
     `Uploaded new company logo: ${filename}`
   );
 
+  publishSyncEvent({ userId: req.user.id, module: 'settings', action: 'logo_updated', sourceDevice: req.headers['x-device-id'] || null });
+
   res.json({
     success: true,
     filename,
     company_logo_data: base64Data || undefined,
-    url: `/uploads/logos/${filename}`,
+    url: storedLogo?.id ? `/api/files/${storedLogo.id}/download` : `/uploads/logos/${filename}`,
     message: 'Company logo uploaded and updated successfully'
   });
 });
@@ -198,6 +266,8 @@ router.delete('/logo', requireAdmin, (req, res) => {
     'Reset company logo to default udhayam_logo.png'
   );
 
+  publishSyncEvent({ userId: req.user.id, module: 'settings', action: 'logo_reset', sourceDevice: req.headers['x-device-id'] || null });
+
   res.json({
     success: true,
     filename: 'udhayam_logo.png',
@@ -207,19 +277,28 @@ router.delete('/logo', requireAdmin, (req, res) => {
 });
 
 // POST /api/settings/qr-code - Upload manual payment UPI QR code image
-router.post('/qr-code', requireAdmin, qrUploadMiddleware, (req, res) => {
+router.post('/qr-code', requireAdmin, qrUploadMiddleware, async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ error: 'Please choose a QR code image file to upload.' });
   }
 
   const filename = req.file.filename;
   let base64Data = '';
+  let storedQr = null;
   try {
     const fileBuf = fs.readFileSync(req.file.path);
     const mime = req.file.mimetype || 'image/png';
     base64Data = `data:${mime};base64,${fileBuf.toString('base64')}`;
+    storedQr = await storeUploadedFile({
+      userId: req.user.id,
+      category: 'branding_qr',
+      buffer: fileBuf,
+      originalFilename: req.file.originalname || filename,
+      mimeType: mime,
+      version: 1
+    });
   } catch (err) {
-    console.warn('Failed to convert QR to base64:', err.message);
+    console.warn('Failed to persist QR:', err.message);
   }
 
   const upsert = db.prepare(`
@@ -232,6 +311,9 @@ router.post('/qr-code', requireAdmin, qrUploadMiddleware, (req, res) => {
   if (base64Data) {
     upsert.run('payment_qr_code_data', base64Data);
   }
+  if (storedQr?.id) {
+    upsert.run('payment_qr_file_id', String(storedQr.id));
+  }
 
   logAudit(
     req.user?.id || 1,
@@ -243,11 +325,13 @@ router.post('/qr-code', requireAdmin, qrUploadMiddleware, (req, res) => {
     `Uploaded manual payment UPI QR code: ${filename}`
   );
 
+  publishSyncEvent({ userId: req.user.id, module: 'settings', action: 'qr_updated', sourceDevice: req.headers['x-device-id'] || null });
+
   res.json({
     success: true,
     filename,
     payment_qr_code_data: base64Data || undefined,
-    url: `/uploads/qr/${filename}`,
+    url: storedQr?.id ? `/api/files/${storedQr.id}/download` : `/uploads/qr/${filename}`,
     message: 'Payment UPI QR code uploaded and attached successfully'
   });
 });

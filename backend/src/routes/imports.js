@@ -5,8 +5,10 @@ const path = require('path');
 const fs = require('fs');
 const { parseWorkbook, commitImport } = require('../services/excelService');
 const { invalidateProductCache } = require('../services/productSearchService');
+const { storeUploadedFile } = require('../services/cloudFileService');
+const { publishSyncEvent } = require('../services/syncService');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
-const { db, logAudit } = require('../db/database');
+const { db } = require('../db/database');
 
 router.use(requireAuth);
 
@@ -22,9 +24,6 @@ const upload = multer({
     }
   }
 });
-
-// Cache for parsed preview data (keyed by temporary preview ID or filename)
-const previewCache = new Map();
 
 // Flexible multer middleware accepting any field name for excel/csv
 const excelUploadMiddleware = (req, res, next) => {
@@ -44,20 +43,32 @@ router.post('/preview', excelUploadMiddleware, (req, res) => {
   }
 
   try {
-    const parsed = parseWorkbook(req.file.buffer, req.file.originalname);
+    const parsed = parseWorkbook(req.file.buffer, req.file.originalname, req.user.id);
     const previewId = 'prev_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
-    previewCache.set(previewId, { ...parsed, buffer: req.file.buffer });
 
-    // Clean old preview cache entries
-    if (previewCache.size > 20) {
-      const firstKey = previewCache.keys().next().value;
-      previewCache.delete(firstKey);
-    }
+    // Persist preview in central SQLite so multi-worker / restarts never lose uploaded preview
+    db.prepare(`
+      DELETE FROM import_previews
+      WHERE user_id = ? AND created_at < datetime('now', '-4 hours')
+    `).run(req.user.id);
+
+    db.prepare(`
+      INSERT INTO import_previews (preview_id, user_id, filename, mime_type, file_buffer, parsed_json)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(
+      previewId,
+      req.user.id,
+      req.file.originalname,
+      req.file.mimetype || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      req.file.buffer,
+      JSON.stringify(parsed)
+    );
 
     res.json({
       previewId,
       filename: parsed.filename,
       fileHash: parsed.fileHash,
+      fileSize: req.file.size || req.file.buffer.length,
       sheetsFound: parsed.sheetsFound,
       sections: {
         PAINTS: parsed.sections.PAINTS ? {
@@ -86,19 +97,47 @@ router.post('/preview', excelUploadMiddleware, (req, res) => {
   }
 });
 
-// POST /api/imports/commit (Admin only)
-router.post('/commit', requireAdmin, (req, res) => {
-  const { previewId } = req.body;
-  if (!previewId || !previewCache.has(previewId)) {
+// POST /api/imports/commit
+router.post('/commit', async (req, res) => {
+  const { previewId, name } = req.body;
+  if (!previewId) {
+    return res.status(400).json({ error: 'previewId is required.' });
+  }
+
+  const previewRow = db.prepare(`
+    SELECT * FROM import_previews WHERE preview_id = ? AND user_id = ?
+  `).get(previewId, req.user.id);
+
+  if (!previewRow) {
     return res.status(400).json({ error: 'Preview session expired or not found. Please upload the file again.' });
   }
 
-  const parsedData = previewCache.get(previewId);
-
   try {
-    const result = commitImport(parsedData, req.user);
-    invalidateProductCache();
-    previewCache.delete(previewId);
+    const parsedData = JSON.parse(previewRow.parsed_json);
+    const verRow = db.prepare('SELECT COALESCE(MAX(version), 0) as maxVer FROM price_lists WHERE user_id = ?').get(req.user.id);
+    const nextVer = (verRow?.maxVer || 0) + 1;
+
+    const storedFile = await storeUploadedFile({
+      userId: req.user.id,
+      category: 'price_list',
+      buffer: previewRow.file_buffer,
+      originalFilename: previewRow.filename,
+      mimeType: previewRow.mime_type,
+      version: nextVer
+    });
+
+    const result = commitImport(parsedData, req.user, {
+      storedFile,
+      priceListName: name
+    });
+
+    invalidateProductCache(req.user.id);
+    db.prepare('DELETE FROM import_previews WHERE preview_id = ?').run(previewId);
+
+    const sourceDevice = req.headers['x-device-id'] || null;
+    publishSyncEvent({ userId: req.user.id, module: 'price_list', action: 'imported', entityId: result.priceListId, version: result.version, sourceDevice });
+    publishSyncEvent({ userId: req.user.id, module: 'products', action: 'replaced', entityId: result.priceListId, version: result.version, sourceDevice });
+
     res.json(result);
   } catch (err) {
     console.error('Commit error:', err);
@@ -108,12 +147,19 @@ router.post('/commit', requireAdmin, (req, res) => {
 
 // GET /api/imports/history
 router.get('/history', (req, res) => {
-  const history = db.prepare('SELECT * FROM import_history ORDER BY id DESC LIMIT 50').all();
+  const history = db.prepare(`
+    SELECT ih.*, pl.is_active, pl.status as price_list_status, pl.name as price_list_name
+    FROM import_history ih
+    LEFT JOIN price_lists pl ON pl.id = ih.price_list_id
+    WHERE ih.user_id = ?
+    ORDER BY ih.id DESC
+    LIMIT 50
+  `).all(req.user.id);
   res.json({ history });
 });
 
 // POST /api/imports/seed-official (Admin only: Quick re-seed from official rates file)
-router.post('/seed-official', requireAdmin, (req, res) => {
+router.post('/seed-official', requireAdmin, async (req, res) => {
   const rateFilePath = path.join(__dirname, '../../storage/uploads/rates/4. RATES [04.11.2026].xlsx');
   if (!fs.existsSync(rateFilePath)) {
     return res.status(404).json({ error: 'Official rate sheet file not found on server.' });
@@ -121,9 +167,24 @@ router.post('/seed-official', requireAdmin, (req, res) => {
 
   try {
     const buffer = fs.readFileSync(rateFilePath);
-    const parsed = parseWorkbook(buffer, '4. RATES [04.11.2026].xlsx');
-    const result = commitImport(parsed, req.user);
-    invalidateProductCache();
+    const parsed = parseWorkbook(buffer, '4. RATES [04.11.2026].xlsx', req.user.id);
+    const verRow = db.prepare('SELECT COALESCE(MAX(version), 0) as maxVer FROM price_lists WHERE user_id = ?').get(req.user.id);
+    const storedFile = await storeUploadedFile({
+      userId: req.user.id,
+      category: 'price_list',
+      buffer,
+      originalFilename: '4. RATES [04.11.2026].xlsx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      version: (verRow?.maxVer || 0) + 1
+    });
+
+    const result = commitImport(parsed, req.user, { storedFile });
+    invalidateProductCache(req.user.id);
+
+    const sourceDevice = req.headers['x-device-id'] || null;
+    publishSyncEvent({ userId: req.user.id, module: 'price_list', action: 'imported', entityId: result.priceListId, version: result.version, sourceDevice });
+    publishSyncEvent({ userId: req.user.id, module: 'products', action: 'replaced', entityId: result.priceListId, version: result.version, sourceDevice });
+
     res.json({ success: true, message: 'Official rate sheet imported successfully!', ...result });
   } catch (err) {
     res.status(500).json({ error: 'Failed to seed official rates: ' + err.message });

@@ -4,12 +4,14 @@ import {
   RefreshCw, FileText, CheckCircle2, AlertCircle
 } from 'lucide-react';
 import { api, downloadPdfFromApi } from '../api/client';
+import { useSync } from '../context/SyncContext';
 import QuotationPdfModal from '../components/QuotationPdfModal';
 import WhatsAppShareModal from '../components/WhatsAppShareModal';
 import ThemedConfirmDialog from '../components/ThemedConfirmDialog';
 import { formatToDMY } from '../utils/dateHelper';
 
 export default function PdfConversions() {
+  const { moduleVersions } = useSync();
   const [conversions, setConversions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -44,7 +46,16 @@ export default function PdfConversions() {
 
   useEffect(() => {
     loadConversions();
-  }, [loadConversions]);
+  }, [loadConversions, moduleVersions.conversions]);
+
+  async function handleDownloadSource(conv) {
+    try {
+      await api.downloadSourcePdf(conv.id, conv.source_filename || `source-${conv.quotation_number}.pdf`);
+      showToast(`✓ Downloaded original file "${conv.source_filename || 'source.pdf'}"`);
+    } catch (err) {
+      showToast('Failed to download original file: ' + err.message, true);
+    }
+  }
 
   function toModalDoc(conv, fullItems = null) {
     return {
@@ -201,7 +212,19 @@ export default function PdfConversions() {
                       <span className="text-[11px] font-semibold text-slate-700 block truncate max-w-[180px]" title={conv.source_filename}>
                         {conv.source_filename || 'Optech PDF'}
                       </span>
-                      <span className="text-[10px] text-slate-400 uppercase">{conv.origin_screen}</span>
+                      <div className="flex items-center space-x-2">
+                        <span className="text-[10px] text-slate-400 uppercase">{conv.origin_screen}</span>
+                        {conv.source_file_id && (
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadSource(conv)}
+                            className="text-[10px] font-bold text-[#00545C] hover:underline cursor-pointer"
+                            title="Download original uploaded Optech PDF"
+                          >
+                            Source PDF
+                          </button>
+                        )}
+                      </div>
                     </td>
                     <td className="py-3.5 px-4">
                       <span className="font-mono font-black text-slate-900 block">

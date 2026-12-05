@@ -407,6 +407,86 @@ function initDb() {
     );
     CREATE INDEX IF NOT EXISTS idx_wa_delivery_user ON whatsapp_delivery_logs(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_wa_delivery_wamid ON whatsapp_delivery_logs(wamid);
+
+    -- Centralized Cloud File Objects (Original Price Lists, Optech PDFs, Branding Assets)
+    CREATE TABLE IF NOT EXISTS file_objects (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      category TEXT NOT NULL,
+      original_filename TEXT NOT NULL,
+      storage_key TEXT UNIQUE NOT NULL,
+      storage_provider TEXT NOT NULL DEFAULT 'database_blob',
+      mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+      file_size INTEGER NOT NULL DEFAULT 0,
+      file_hash TEXT NOT NULL,
+      version INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'stored',
+      content_blob BLOB,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_file_objects_user_cat ON file_objects(user_id, category, created_at DESC);
+
+    -- Versioned User Price Lists (Each upload creates a new preserved version; 1 active per user)
+    CREATE TABLE IF NOT EXISTS price_lists (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      original_filename TEXT NOT NULL,
+      file_id INTEGER REFERENCES file_objects(id) ON DELETE SET NULL,
+      file_hash TEXT,
+      version INTEGER NOT NULL DEFAULT 1,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'active',
+      item_count INTEGER NOT NULL DEFAULT 0,
+      paints_count INTEGER NOT NULL DEFAULT 0,
+      access_count INTEGER NOT NULL DEFAULT 0,
+      section_summary TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_price_lists_user_active ON price_lists(user_id, is_active, version DESC);
+
+    -- Persistent Import Previews (Survives server restarts / multi-worker routing)
+    CREATE TABLE IF NOT EXISTS import_previews (
+      preview_id TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      filename TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      file_buffer BLOB NOT NULL,
+      parsed_json TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    -- Per-User Synced Preferences & Application Settings
+    CREATE TABLE IF NOT EXISTS user_settings (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      key TEXT NOT NULL,
+      value TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, key)
+    );
+
+    -- Per-User Cloud Quotation Drafts (Replaces browser-local localStorage draft lock-in)
+    CREATE TABLE IF NOT EXISTS quotation_drafts (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      draft_json TEXT NOT NULL DEFAULT '{}',
+      version INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    -- Cross-Device Real-Time Sync Event Log
+    CREATE TABLE IF NOT EXISTS sync_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      module TEXT NOT NULL,
+      action TEXT NOT NULL DEFAULT 'updated',
+      entity_id TEXT,
+      version INTEGER,
+      source_device TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_sync_events_user_id ON sync_events(user_id, id DESC);
   `);
 
   function addColumnIfMissing(table, col, colDef) {
@@ -426,13 +506,31 @@ function initDb() {
   addColumnIfMissing('quotation_items', 'tax_percent', 'REAL DEFAULT 18');
   addColumnIfMissing('customers', 'gstin', 'TEXT');
 
-  // Profile & User Ownership Columns
+  // Profile, Ownership & Optimistic Concurrency Version Columns
   addColumnIfMissing('users', 'phone', 'TEXT');
   addColumnIfMissing('users', 'division', "TEXT DEFAULT 'Paint Division'");
   addColumnIfMissing('users', 'designation', "TEXT DEFAULT 'Administrator'");
+  addColumnIfMissing('users', 'version', 'INTEGER NOT NULL DEFAULT 1');
   addColumnIfMissing('quotations', 'user_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
+  addColumnIfMissing('quotations', 'version', 'INTEGER NOT NULL DEFAULT 1');
   addColumnIfMissing('customers', 'user_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
+  addColumnIfMissing('customers', 'version', 'INTEGER NOT NULL DEFAULT 1');
   addColumnIfMissing('whatsapp_messages', 'user_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
+  addColumnIfMissing('products', 'user_id', 'INTEGER REFERENCES users(id) ON DELETE CASCADE');
+  addColumnIfMissing('products', 'price_list_id', 'INTEGER REFERENCES price_lists(id) ON DELETE CASCADE');
+  addColumnIfMissing('products', 'version', 'INTEGER NOT NULL DEFAULT 1');
+  addColumnIfMissing('products', 'updated_at', 'TEXT');
+  addColumnIfMissing('import_history', 'user_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
+  addColumnIfMissing('import_history', 'price_list_id', 'INTEGER REFERENCES price_lists(id) ON DELETE SET NULL');
+  addColumnIfMissing('import_history', 'file_id', 'INTEGER REFERENCES file_objects(id) ON DELETE SET NULL');
+  addColumnIfMissing('import_history', 'file_size', 'INTEGER');
+  addColumnIfMissing('import_history', 'mime_type', 'TEXT');
+  addColumnIfMissing('import_history', 'version', 'INTEGER DEFAULT 1');
+  addColumnIfMissing('import_history', 'status', "TEXT DEFAULT 'completed'");
+  addColumnIfMissing('pdf_conversions', 'source_file_id', 'INTEGER REFERENCES file_objects(id) ON DELETE SET NULL');
+  addColumnIfMissing('pdf_conversions', 'version', 'INTEGER NOT NULL DEFAULT 1');
+  addColumnIfMissing('customer_receipts', 'user_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
+  addColumnIfMissing('supplier_bills', 'user_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
 
   // Session Metadata & Revocation Columns
   addColumnIfMissing('user_sessions', 'ip_address', 'TEXT');
@@ -448,6 +546,7 @@ function initDb() {
   // Performance Indexes
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_products_item_name ON products(item_name);
+    CREATE INDEX IF NOT EXISTS idx_products_user_list ON products(user_id, price_list_id, is_active, section);
     CREATE INDEX IF NOT EXISTS idx_quotations_user_created ON quotations(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_quotations_status ON quotations(status);
     CREATE INDEX IF NOT EXISTS idx_quotation_items_quote_id ON quotation_items(quotation_id);
@@ -460,7 +559,7 @@ function initDb() {
 
   seedInitialData();
 
-  // Backfill legacy ownerless quotations/customers to matching user or primary admin once seeded
+  // Backfill legacy ownerless records safely to matching user or primary admin
   try {
     const primaryAdmin = db.prepare("SELECT id FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1").get();
     if (primaryAdmin) {
@@ -470,6 +569,25 @@ function initDb() {
         WHERE user_id IS NULL
       `).run(primaryAdmin.id);
       db.prepare('UPDATE customers SET user_id = ? WHERE user_id IS NULL').run(primaryAdmin.id);
+      db.prepare('UPDATE customer_receipts SET user_id = COALESCE(created_by, ?) WHERE user_id IS NULL').run(primaryAdmin.id);
+      db.prepare('UPDATE supplier_bills SET user_id = COALESCE(created_by, ?) WHERE user_id IS NULL').run(primaryAdmin.id);
+      db.prepare("UPDATE products SET updated_at = COALESCE(updated_at, datetime('now')) WHERE updated_at IS NULL").run();
+
+      const ownerlessProductCount = db.prepare('SELECT COUNT(*) as c FROM products WHERE user_id IS NULL AND is_active = 1').get().c;
+      if (ownerlessProductCount > 0) {
+        let activeList = db.prepare("SELECT id FROM price_lists WHERE user_id = ? AND is_active = 1 AND status != 'deleted' ORDER BY id DESC LIMIT 1").get(primaryAdmin.id);
+        if (!activeList) {
+          const paintsC = db.prepare("SELECT COUNT(*) as c FROM products WHERE user_id IS NULL AND is_active = 1 AND section = 'PAINTS'").get().c;
+          const accessC = db.prepare("SELECT COUNT(*) as c FROM products WHERE user_id IS NULL AND is_active = 1 AND section = 'ACCESS'").get().c;
+          const plRes = db.prepare(`
+            INSERT INTO price_lists (user_id, name, original_filename, version, is_active, status, item_count, paints_count, access_count)
+            VALUES (?, 'Legacy Price List', 'legacy_catalog.xlsx', 1, 1, 'active', ?, ?, ?)
+          `).run(primaryAdmin.id, ownerlessProductCount, paintsC, accessC);
+          activeList = { id: plRes.lastInsertRowid };
+        }
+        db.prepare('UPDATE products SET user_id = ?, price_list_id = COALESCE(price_list_id, ?) WHERE user_id IS NULL')
+          .run(primaryAdmin.id, activeList.id);
+      }
     }
   } catch (e) {
     console.warn('[DB] Owner backfill warning:', e.message);

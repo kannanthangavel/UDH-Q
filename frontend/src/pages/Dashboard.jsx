@@ -6,12 +6,14 @@ import {
   Receipt, Truck
 } from 'lucide-react';
 import { api } from '../api/client';
+import { useSync } from '../context/SyncContext';
 import QuotationPdfModal from '../components/QuotationPdfModal';
 import WhatsAppShareModal from '../components/WhatsAppShareModal';
 import SmartParserModal from '../components/SmartParserModal';
 import OptechPdfUploadModal from '../components/OptechPdfUploadModal';
 
 export default function Dashboard({ setActivePage, onStartQuoteWithImport }) {
+  const { moduleVersions } = useSync();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [selectedQuoteForPdf, setSelectedQuoteForPdf] = useState(null);
@@ -21,7 +23,13 @@ export default function Dashboard({ setActivePage, onStartQuoteWithImport }) {
 
   useEffect(() => {
     loadDashboard();
-  }, []);
+  }, [
+    moduleVersions.quotations,
+    moduleVersions.price_list,
+    moduleVersions.products,
+    moduleVersions.conversions,
+    moduleVersions.customers
+  ]);
 
   async function loadDashboard() {
     try {

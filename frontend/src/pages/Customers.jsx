@@ -4,8 +4,10 @@ import {
   FileText, ArrowRight, X, AlertCircle, CheckCircle2
 } from 'lucide-react';
 import { api } from '../api/client';
+import { useSync } from '../context/SyncContext';
 
 export default function Customers({ setActivePage, onStartQuoteForCustomer }) {
+  const { moduleVersions, triggerLocalRefresh } = useSync();
   const [customers, setCustomers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -33,7 +35,7 @@ export default function Customers({ setActivePage, onStartQuoteForCustomer }) {
 
   useEffect(() => {
     loadCustomers();
-  }, [search]);
+  }, [search, moduleVersions.customers]);
 
   async function loadCustomers() {
     try {
@@ -82,14 +84,32 @@ export default function Customers({ setActivePage, onStartQuoteForCustomer }) {
       setIsSaving(true);
       setFormError('');
       if (editingCustomer) {
-        await api.updateCustomer(editingCustomer.id, { name, phone, email, address });
+        await api.updateCustomer(editingCustomer.id, {
+          name,
+          phone,
+          email,
+          address,
+          expected_version: editingCustomer.version
+        });
       } else {
         await api.createCustomer({ name, phone, email, address });
       }
+      triggerLocalRefresh(['customers']);
       setModalOpen(false);
       loadCustomers();
     } catch (err) {
-      setFormError(err.message || 'Failed to save customer');
+      if (err.status === 409 && err.latestRecord) {
+        const latest = err.latestRecord;
+        setEditingCustomer(latest);
+        setName(latest.name || '');
+        setPhone(latest.phone || '');
+        setEmail(latest.email || '');
+        setAddress(latest.address || '');
+        setFormError(`${err.message} (Loaded v${latest.version})`);
+        loadCustomers();
+      } else {
+        setFormError(err.message || 'Failed to save customer');
+      }
     } finally {
       setIsSaving(false);
     }

@@ -2,26 +2,56 @@ const express = require('express');
 const router = express.Router();
 const { db } = require('../db/database');
 const { requireAuth, sanitizeProducts, sanitizeProduct } = require('../middleware/auth');
-const { searchProductsSmart, invalidateProductCache } = require('../services/productSearchService');
+const { searchProductsSmart, invalidateProductCache, getActivePriceList } = require('../services/productSearchService');
+const { publishSyncEvent } = require('../services/syncService');
 
 router.use(requireAuth);
 
+function resolveUserPriceList(userId, requestedId = null) {
+  if (requestedId) {
+    return db.prepare(`
+      SELECT * FROM price_lists
+      WHERE id = ? AND user_id = ? AND status != 'deleted'
+    `).get(Number(requestedId), userId) || null;
+  }
+  return getActivePriceList(userId);
+}
+
+function recountPriceList(priceListId) {
+  if (!priceListId) return;
+  const total = db.prepare('SELECT COUNT(*) as c FROM products WHERE price_list_id = ? AND is_active = 1').get(priceListId).c;
+  const paints = db.prepare("SELECT COUNT(*) as c FROM products WHERE price_list_id = ? AND is_active = 1 AND section = 'PAINTS'").get(priceListId).c;
+  const access = db.prepare("SELECT COUNT(*) as c FROM products WHERE price_list_id = ? AND is_active = 1 AND section = 'ACCESS'").get(priceListId).c;
+  db.prepare(`
+    UPDATE price_lists
+    SET item_count = ?, paints_count = ?, access_count = ?, updated_at = datetime('now')
+    WHERE id = ?
+  `).run(total, paints, access, priceListId);
+}
+
 // GET /api/products/counts
 router.get('/counts', (req, res) => {
-  const total = db.prepare('SELECT COUNT(*) as count FROM products WHERE is_active = 1').get().count;
-  const paints = db.prepare("SELECT COUNT(*) as count FROM products WHERE is_active = 1 AND section = 'PAINTS'").get().count;
-  const access = db.prepare("SELECT COUNT(*) as count FROM products WHERE is_active = 1 AND section = 'ACCESS'").get().count;
+  const activePriceList = resolveUserPriceList(req.user.id, req.query.priceListId);
+  const filterSql = activePriceList
+    ? 'WHERE user_id = ? AND price_list_id = ? AND is_active = 1'
+    : 'WHERE user_id = ? AND is_active = 1';
+  const baseParams = activePriceList ? [req.user.id, activePriceList.id] : [req.user.id];
 
-  res.json({ total, paints, access });
+  const total = db.prepare(`SELECT COUNT(*) as count FROM products ${filterSql}`).get(...baseParams).count;
+  const paints = db.prepare(`SELECT COUNT(*) as count FROM products ${filterSql} AND section = 'PAINTS'`).get(...baseParams).count;
+  const access = db.prepare(`SELECT COUNT(*) as count FROM products ${filterSql} AND section = 'ACCESS'`).get(...baseParams).count;
+
+  res.json({ total, paints, access, activePriceList });
 });
 
 // GET /api/products
 router.get('/', (req, res) => {
-  const { search, section, page = 1, limit = 50, all = 'false' } = req.query;
+  const { search, section, page = 1, limit = 50, all = 'false', priceListId } = req.query;
   const isAdmin = req.user?.role === 'admin';
   const isAll = all === 'true' || limit === 'all' || limit === '0';
+  const activePriceList = resolveUserPriceList(req.user.id, priceListId);
 
-  // If a search query is provided, use the Advanced Multi-Attribute & Typo-Tolerant Search
+  // If a search query is provided, use the Advanced Multi-Attribute & Typo-Tolerant Search scoped to user & price list
   if (search && search.trim()) {
     const parsedLimit = isAll ? null : (parseInt(limit, 10) || 50);
     const parsedPage = isAll ? 1 : (parseInt(page, 10) || 1);
@@ -31,7 +61,9 @@ router.get('/', (req, res) => {
       section,
       limit: parsedLimit,
       page: parsedPage,
-      isAdmin
+      isAdmin,
+      userId: req.user.id,
+      priceListId: activePriceList?.id || null
     });
 
     const sanitized = sanitizeProducts(searchRes.products, req.user);
@@ -46,20 +78,25 @@ router.get('/', (req, res) => {
       distinctTypes: searchRes.distinctTypes,
       suggestions: searchRes.suggestions,
       parsedQuery: searchRes.parsedQuery,
+      activePriceList,
       isAdmin
     });
   }
 
   // Standard browsing without search
-  let sql = 'SELECT * FROM products WHERE is_active = 1';
-  const params = [];
+  let sql = 'SELECT * FROM products WHERE is_active = 1 AND user_id = ?';
+  const params = [req.user.id];
+
+  if (activePriceList) {
+    sql += ' AND price_list_id = ?';
+    params.push(activePriceList.id);
+  }
 
   if (section && (section === 'PAINTS' || section === 'ACCESS')) {
     sql += ' AND section = ?';
     params.push(section);
   }
 
-  // Count total matching
   const countSql = sql.replace('SELECT *', 'SELECT COUNT(*) as total');
   const countRow = db.prepare(countSql).get(...params);
   const total = countRow ? countRow.total : 0;
@@ -84,6 +121,7 @@ router.get('/', (req, res) => {
     page: isAll ? 1 : (parseInt(page, 10) || 1),
     limit: limitVal,
     totalPages: isAll ? 1 : Math.ceil(total / limitVal),
+    activePriceList,
     isAdmin
   });
 });
@@ -91,7 +129,7 @@ router.get('/', (req, res) => {
 // GET /api/products/:id
 router.get('/:id', (req, res) => {
   const isAdmin = req.user?.role === 'admin';
-  const product = db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id);
+  const product = db.prepare('SELECT * FROM products WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
   if (!product) {
     return res.status(404).json({ error: 'Product not found' });
   }
@@ -99,7 +137,7 @@ router.get('/:id', (req, res) => {
   res.json({ product: sanitizeProduct(product, isAdmin) });
 });
 
-// POST /api/products - Manual Item Creation in Price List section
+// POST /api/products - Manual Item Creation scoped to user's active Price List
 router.post('/', (req, res) => {
   const {
     item_name,
@@ -121,16 +159,29 @@ router.post('/', (req, res) => {
   }
 
   const normalizedSection = section === 'ACCESS' ? 'ACCESS' : 'PAINTS';
+  let activeList = getActivePriceList(req.user.id);
 
-  // Get next S.No in that section
-  const maxSnoRow = db.prepare('SELECT MAX(s_no) as max_sno FROM products WHERE section = ?').get(normalizedSection);
+  if (!activeList) {
+    const verRow = db.prepare('SELECT COALESCE(MAX(version), 0) as maxVer FROM price_lists WHERE user_id = ?').get(req.user.id);
+    const nextVer = (verRow?.maxVer || 0) + 1;
+    const plRes = db.prepare(`
+      INSERT INTO price_lists (user_id, name, original_filename, version, is_active, status, item_count, paints_count, access_count)
+      VALUES (?, 'Manual Price List', 'manual_entries', ?, 1, 'active', 0, 0, 0)
+    `).run(req.user.id, nextVer);
+    activeList = db.prepare('SELECT * FROM price_lists WHERE id = ?').get(plRes.lastInsertRowid);
+  }
+
+  const maxSnoRow = db.prepare('SELECT MAX(s_no) as max_sno FROM products WHERE user_id = ? AND price_list_id = ? AND section = ?').get(req.user.id, activeList.id, normalizedSection);
   const nextSno = (maxSnoRow?.max_sno || 0) + 1;
 
   const result = db.prepare(`
     INSERT INTO products (
-      s_no, item_name, details, sale_rate, dpl, purc_rate, hsn_sac, main_unit, cost, section, source_filename, is_active
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Manual Entry', 1)
+      user_id, price_list_id, s_no, item_name, details, sale_rate, dpl, purc_rate, hsn_sac, main_unit, cost,
+      section, source_filename, is_active, version, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Manual Entry', 1, 1, datetime('now'))
   `).run(
+    req.user.id,
+    activeList.id,
     nextSno,
     item_name.trim().toUpperCase(),
     details.trim(),
@@ -143,18 +194,22 @@ router.post('/', (req, res) => {
     normalizedSection
   );
 
-  invalidateProductCache();
+  recountPriceList(activeList.id);
+  invalidateProductCache(req.user.id);
 
   const newProduct = db.prepare('SELECT * FROM products WHERE id = ?').get(result.lastInsertRowid);
+  const sourceDevice = req.headers['x-device-id'] || null;
+  publishSyncEvent({ userId: req.user.id, module: 'products', action: 'created', entityId: newProduct.id, version: newProduct.version, sourceDevice });
+  publishSyncEvent({ userId: req.user.id, module: 'price_list', action: 'updated', entityId: activeList.id, version: activeList.version, sourceDevice });
 
-  res.json({
+  res.status(201).json({
     success: true,
     product: newProduct,
     message: `Product ${item_name} created successfully in ${normalizedSection} section`
   });
 });
 
-// PUT /api/products/:id - Update product
+// PUT /api/products/:id - Update product with optimistic concurrency check
 router.put('/:id', (req, res) => {
   const {
     item_name,
@@ -165,12 +220,21 @@ router.put('/:id', (req, res) => {
     hsn_sac,
     dpl,
     purc_rate,
-    cost
+    cost,
+    expected_version
   } = req.body;
 
-  const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id);
+  const existing = db.prepare('SELECT * FROM products WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
   if (!existing) {
     return res.status(404).json({ error: 'Product not found' });
+  }
+
+  if (expected_version != null && Number(expected_version) !== Number(existing.version || 1)) {
+    return res.status(409).json({
+      error: 'This product was modified on another device. Latest values are shown — review and save again.',
+      code: 'VERSION_CONFLICT',
+      latestRecord: existing
+    });
   }
 
   db.prepare(`
@@ -183,8 +247,10 @@ router.put('/:id', (req, res) => {
       hsn_sac = COALESCE(?, hsn_sac),
       dpl = COALESCE(?, dpl),
       purc_rate = COALESCE(?, purc_rate),
-      cost = COALESCE(?, cost)
-    WHERE id = ?
+      cost = COALESCE(?, cost),
+      version = COALESCE(version, 1) + 1,
+      updated_at = datetime('now')
+    WHERE id = ? AND user_id = ?
   `).run(
     item_name !== undefined ? item_name.trim().toUpperCase() : null,
     details !== undefined ? details.trim() : null,
@@ -195,11 +261,19 @@ router.put('/:id', (req, res) => {
     dpl !== undefined ? parseFloat(dpl) : null,
     purc_rate !== undefined ? parseFloat(purc_rate) : null,
     cost !== undefined ? parseFloat(cost) : null,
-    req.params.id
+    req.params.id,
+    req.user.id
   );
 
-  invalidateProductCache();
+  if (existing.price_list_id) {
+    recountPriceList(existing.price_list_id);
+  }
+  invalidateProductCache(req.user.id);
   const updated = db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id);
+
+  const sourceDevice = req.headers['x-device-id'] || null;
+  publishSyncEvent({ userId: req.user.id, module: 'products', action: 'updated', entityId: updated.id, version: updated.version, sourceDevice });
+
   res.json({ success: true, product: updated });
 });
 
@@ -208,6 +282,11 @@ router.post('/feedback', (req, res) => {
   const { query, productId, action = 'selected' } = req.body;
   if (!query || !productId) {
     return res.status(400).json({ error: 'Query and productId are required' });
+  }
+
+  const owned = db.prepare('SELECT id FROM products WHERE id = ? AND user_id = ?').get(parseInt(productId, 10), req.user.id);
+  if (!owned) {
+    return res.status(404).json({ error: 'Product not found for this account' });
   }
 
   const { recordSearchFeedback } = require('../services/product-matching');
@@ -219,11 +298,8 @@ router.post('/feedback', (req, res) => {
   });
 });
 
-// DELETE /api/products/reset - Clear entire Price List (Admin only, prevents auto-reseed)
+// DELETE /api/products/reset - Clear current user's Price Lists & Products
 router.delete('/reset', (req, res) => {
-  if (req.user.role !== 'admin') {
-    return res.status(403).json({ error: 'Admin privileges required to clear price list' });
-  }
   const { confirm } = req.body || {};
   if (confirm !== 'RESET_ALL_PRODUCTS' && confirm !== true) {
     return res.status(400).json({ error: 'Explicit confirmation required to clear price list' });
@@ -231,10 +307,11 @@ router.delete('/reset', (req, res) => {
 
   let deletedCount = 0;
   const tx = db.transaction(() => {
-    db.prepare('DELETE FROM product_aliases').run();
-    db.prepare('DELETE FROM search_feedback').run();
-    deletedCount = db.prepare('DELETE FROM products').run().changes;
-    db.prepare('DELETE FROM import_history').run();
+    db.prepare('DELETE FROM product_aliases WHERE product_id IN (SELECT id FROM products WHERE user_id = ?)').run(req.user.id);
+    db.prepare('DELETE FROM search_feedback WHERE selected_product_id IN (SELECT id FROM products WHERE user_id = ?)').run(req.user.id);
+    deletedCount = db.prepare('DELETE FROM products WHERE user_id = ?').run(req.user.id).changes;
+    db.prepare("UPDATE price_lists SET is_active = 0, status = 'deleted', updated_at = datetime('now') WHERE user_id = ?").run(req.user.id);
+    db.prepare('DELETE FROM import_history WHERE user_id = ?').run(req.user.id);
     db.prepare(`
       INSERT INTO settings (key, value, updated_at)
       VALUES ('skip_auto_seed', '1', datetime('now'))
@@ -242,14 +319,33 @@ router.delete('/reset', (req, res) => {
     `).run();
   });
   tx();
-  invalidateProductCache();
+  invalidateProductCache(req.user.id);
+
+  const sourceDevice = req.headers['x-device-id'] || null;
+  publishSyncEvent({ userId: req.user.id, module: 'price_list', action: 'reset', sourceDevice });
+  publishSyncEvent({ userId: req.user.id, module: 'products', action: 'reset', sourceDevice });
+
   res.json({ success: true, deletedCount, message: `Cleared ${deletedCount} price list items` });
 });
 
-// DELETE /api/products/:id - Delete product
+// DELETE /api/products/:id - Delete product owned by user
 router.delete('/:id', (req, res) => {
-  db.prepare('UPDATE products SET is_active = 0 WHERE id = ?').run(req.params.id);
-  invalidateProductCache();
+  const existing = db.prepare('SELECT id, price_list_id FROM products WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
+  if (!existing) {
+    return res.status(404).json({ error: 'Product not found' });
+  }
+
+  db.prepare("UPDATE products SET is_active = 0, version = COALESCE(version, 1) + 1, updated_at = datetime('now') WHERE id = ? AND user_id = ?")
+    .run(req.params.id, req.user.id);
+
+  if (existing.price_list_id) {
+    recountPriceList(existing.price_list_id);
+  }
+  invalidateProductCache(req.user.id);
+
+  const sourceDevice = req.headers['x-device-id'] || null;
+  publishSyncEvent({ userId: req.user.id, module: 'products', action: 'deleted', entityId: req.params.id, sourceDevice });
+
   res.json({ success: true, message: 'Product removed' });
 });
 

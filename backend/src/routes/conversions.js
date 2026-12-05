@@ -5,6 +5,9 @@ const { requireAuth } = require('../middleware/auth');
 const { generateQuotationPdf } = require('../services/pdfService');
 const { getQuotationPdfFilename } = require('../utils/filenameHelper');
 const { calculateQuotationFinancials } = require('../utils/quotationEngine');
+const { getOrComputePdf, invalidateCachedPdfPrefix } = require('../services/pdfCacheService');
+const { readStoredFile } = require('../services/cloudFileService');
+const { publishSyncEvent } = require('../services/syncService');
 
 router.use(requireAuth);
 
@@ -30,7 +33,8 @@ function computeConversionPayload(body = {}) {
     delivery_charges = 0,
     paper_format = 'A4',
     action_taken = 'download',
-    origin_screen = 'optech_modal'
+    origin_screen = 'optech_modal',
+    source_file_id = null
   } = body;
 
   const normalizedItems = Array.isArray(items)
@@ -87,7 +91,8 @@ function computeConversionPayload(body = {}) {
     is_tax_inclusive: is_tax_inclusive ? 1 : 0,
     action_taken: String(action_taken || 'download'),
     origin_screen: String(origin_screen || 'optech_modal'),
-    paper_format: String(paper_format || 'A4').toUpperCase() === 'A5' ? 'A5' : 'A4'
+    paper_format: String(paper_format || 'A4').toUpperCase() === 'A5' ? 'A5' : 'A4',
+    source_file_id: body.source_file_id ? Number(body.source_file_id) : null
   };
 }
 
@@ -111,16 +116,19 @@ router.get('/', (req, res) => {
   const offset = (pageNum - 1) * limitNum;
 
   const conversions = db.prepare(`
-    SELECT id, user_id, source_type, source_filename, optech_quote_no, optech_date, quotation_number,
+    SELECT id, user_id, source_type, source_filename, source_file_id, optech_quote_no, optech_date, quotation_number,
            customer_name, customer_phone, customer_address, customer_gstin, terms_mode,
            validity_days, valid_until, item_count, subtotal, gst_amount, total_amount,
            is_tax_inclusive, action_taken, origin_screen, paper_format, download_count,
-           whatsapp_sent, last_downloaded_at, created_at, updated_at
+           whatsapp_sent, version, last_downloaded_at, created_at, updated_at
     FROM pdf_conversions
     ${whereClause}
     ORDER BY id DESC
     LIMIT ? OFFSET ?
-  `).all(...params, limitNum, offset);
+  `).all(...params, limitNum, offset).map((c) => ({
+    ...c,
+    source_file_url: c.source_file_id ? `/api/files/${c.source_file_id}/download` : null
+  }));
 
   res.json({
     conversions,
@@ -160,7 +168,10 @@ router.post('/', (req, res) => {
       SET customer_phone = ?, customer_address = ?, customer_gstin = ?, terms_mode = ?,
           validity_days = ?, valid_until = ?, items_json = ?, item_count = ?,
           subtotal = ?, gst_amount = ?, total_amount = ?, is_tax_inclusive = ?,
-          action_taken = ?, paper_format = ?, updated_at = datetime('now')
+          action_taken = ?, paper_format = ?,
+          source_file_id = COALESCE(?, source_file_id),
+          version = COALESCE(version, 1) + 1,
+          updated_at = datetime('now')
       WHERE id = ? AND user_id = ?
     `).run(
       payload.customer_phone,
@@ -177,23 +188,25 @@ router.post('/', (req, res) => {
       payload.is_tax_inclusive,
       payload.action_taken,
       payload.paper_format,
+      payload.source_file_id,
       conversionId,
       userId
     );
   } else {
     const info = db.prepare(`
       INSERT INTO pdf_conversions (
-        user_id, source_type, source_filename, source_hash, optech_quote_no, optech_date,
+        user_id, source_type, source_filename, source_hash, source_file_id, optech_quote_no, optech_date,
         quotation_number, customer_name, customer_phone, customer_address, customer_gstin,
         terms_mode, validity_days, valid_until, items_json, item_count,
         subtotal, gst_amount, total_amount, is_tax_inclusive,
-        action_taken, origin_screen, paper_format
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        action_taken, origin_screen, paper_format, version
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
     `).run(
       userId,
       payload.source_type,
       payload.source_filename,
       payload.source_hash,
+      payload.source_file_id,
       payload.optech_quote_no,
       payload.optech_date,
       payload.quotation_number,
@@ -228,10 +241,20 @@ router.post('/', (req, res) => {
   );
 
   const saved = db.prepare('SELECT * FROM pdf_conversions WHERE id = ? AND user_id = ?').get(conversionId, userId);
+  publishSyncEvent({
+    userId,
+    module: 'conversions',
+    action: recentDuplicate ? 'updated' : 'created',
+    entityId: saved.id,
+    version: saved.version || 1,
+    sourceDevice: req.headers['x-device-id'] || null
+  });
+
   res.json({
     success: true,
     conversion: {
       ...saved,
+      source_file_url: saved.source_file_id ? `/api/files/${saved.source_file_id}/download` : null,
       items: JSON.parse(saved.items_json || '[]')
     },
     message: `Converted quotation ${saved.quotation_number} saved to PDF Conversion History`
@@ -247,9 +270,32 @@ router.get('/:id', (req, res) => {
   res.json({
     conversion: {
       ...row,
+      source_file_url: row.source_file_id ? `/api/files/${row.source_file_id}/download` : null,
       items: JSON.parse(row.items_json || '[]')
     }
   });
+});
+
+// GET /api/conversions/:id/source-pdf - Download original uploaded Optech PDF stored in cloud storage
+router.get('/:id/source-pdf', async (req, res) => {
+  try {
+    const row = db.prepare('SELECT id, user_id, source_file_id, source_filename FROM pdf_conversions WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
+    if (!row || !row.source_file_id) {
+      return res.status(404).json({ error: 'Original uploaded source PDF is not attached to this conversion record.' });
+    }
+    const stored = await readStoredFile(row.source_file_id, req.user.id);
+    if (!stored || !stored.buffer) {
+      return res.status(404).json({ error: 'Source PDF file could not be retrieved.' });
+    }
+    const safeName = String(stored.meta.original_filename || row.source_filename || 'source.pdf').replace(/["\r\n]/g, '_');
+    res.setHeader('Content-Type', stored.meta.mime_type || 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+    res.setHeader('Content-Length', stored.buffer.length);
+    return res.send(stored.buffer);
+  } catch (err) {
+    console.error('[Conversion Source PDF Error]:', err);
+    return res.status(500).json({ error: 'Failed to retrieve original source PDF' });
+  }
 });
 
 // GET /api/conversions/:id/pdf - Render converted quotation PDF without inserting into quotations
@@ -285,6 +331,8 @@ router.get('/:id/pdf', async (req, res) => {
     const settingsRows = db.prepare('SELECT key, value FROM settings').all();
     const settings = {};
     settingsRows.forEach((r) => { settings[r.key] = r.value; });
+    const userSettingsRows = db.prepare('SELECT key, value FROM user_settings WHERE user_id = ?').all(req.user.id);
+    userSettingsRows.forEach((r) => { settings[r.key] = r.value; });
 
     const filename = getQuotationPdfFilename(row.customer_name, row.quotation_number);
     const disposition = req.query.download === 'true' ? 'attachment' : 'inline';
@@ -304,7 +352,15 @@ router.get('/:id/pdf', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
 
-    await generateQuotationPdf(quotationData, settings, res);
+    const cacheKey = `conv:${row.id}:${row.updated_at}:${paperFormat}`;
+    const tStart = Date.now();
+    const { buffer: pdfBuf, cacheHit } = await getOrComputePdf(
+      cacheKey,
+      () => generateQuotationPdf(quotationData, settings, null)
+    );
+    res.setHeader('X-Cache-Hit', String(cacheHit));
+    res.setHeader('X-Generation-Ms', String(cacheHit ? 0 : (Date.now() - tStart)));
+    return res.end(pdfBuf);
   } catch (err) {
     console.error('[Conversion PDF Error]:', err);
     if (!res.headersSent) {
@@ -317,12 +373,13 @@ router.get('/:id/pdf', async (req, res) => {
 router.post('/:id/mark-shared', (req, res) => {
   const info = db.prepare(`
     UPDATE pdf_conversions
-    SET whatsapp_sent = whatsapp_sent + 1, action_taken = 'share', updated_at = datetime('now')
+    SET whatsapp_sent = whatsapp_sent + 1, action_taken = 'share', version = COALESCE(version, 1) + 1, updated_at = datetime('now')
     WHERE id = ? AND user_id = ?
   `).run(req.params.id, req.user.id);
   if (info.changes === 0) {
     return res.status(404).json({ error: 'PDF conversion record not found' });
   }
+  publishSyncEvent({ userId: req.user.id, module: 'conversions', action: 'shared', entityId: req.params.id, sourceDevice: req.headers['x-device-id'] || null });
   res.json({ success: true });
 });
 
@@ -334,6 +391,7 @@ router.delete('/:id', (req, res) => {
   }
   db.prepare('DELETE FROM pdf_conversions WHERE id = ? AND user_id = ?').run(row.id, req.user.id);
   logAudit(req.user.id, req.user.email, req.user.role, 'DELETE_CONVERSION', 'PDF_CONVERSION', row.id, `Deleted PDF conversion ${row.quotation_number}`);
+  publishSyncEvent({ userId: req.user.id, module: 'conversions', action: 'deleted', entityId: row.id, sourceDevice: req.headers['x-device-id'] || null });
   res.json({ success: true, message: `Deleted conversion ${row.quotation_number}` });
 });
 

@@ -5,7 +5,7 @@ const { db, logAudit } = require('../db/database');
 const REQUIRED_HEADERS = ['item name', 'sale rate'];
 const EXPECTED_COLUMNS = ['S.No', 'Item Name', 'Sale Rate', 'DPL', 'Purc Rate', 'HSN/SAC', 'Main Unit', 'Cost'];
 
-function parseWorkbook(fileBuffer, originalFilename) {
+function parseWorkbook(fileBuffer, originalFilename, userId = null) {
   const fileHash = computeFileHash(fileBuffer);
   const wb = xlsx.read(fileBuffer, { type: 'buffer' });
 
@@ -132,10 +132,12 @@ function parseWorkbook(fileBuffer, originalFilename) {
     result.errors.push('No "PAINTS" or "ACCESS" worksheets found in the workbook. Please ensure the Excel file contains these sheets.');
   }
 
-  // Check if file hash was already imported
-  const existingImport = db.prepare('SELECT id, filename, import_timestamp FROM import_history WHERE file_hash = ?').get(fileHash);
+  // Check if file hash was already imported by this user
+  const existingImport = userId
+    ? db.prepare('SELECT id, filename, import_timestamp FROM import_history WHERE file_hash = ? AND user_id = ?').get(fileHash, userId)
+    : db.prepare('SELECT id, filename, import_timestamp FROM import_history WHERE file_hash = ?').get(fileHash);
   if (existingImport) {
-    result.warnings.push(`Notice: This exact rate sheet file was previously imported on ${existingImport.import_timestamp} as "${existingImport.filename}". Re-importing will update product records.`);
+    result.warnings.push(`Notice: This exact rate sheet file was previously imported on ${existingImport.import_timestamp} as "${existingImport.filename}". Re-importing will create a new active version while keeping prior versions.`);
     result.isDuplicate = true;
     result.previousImport = existingImport;
   } else {
@@ -145,89 +147,146 @@ function parseWorkbook(fileBuffer, originalFilename) {
   return result;
 }
 
-function commitImport(parsedData, user) {
-  if (!parsedData || parsedData.errors.length > 0) {
-    throw new Error('Cannot commit invalid rate sheet: ' + parsedData.errors.join(', '));
+function commitImport(parsedData, user, options = {}) {
+  if (!parsedData || (parsedData.errors && parsedData.errors.length > 0)) {
+    throw new Error('Cannot commit invalid rate sheet: ' + (parsedData?.errors?.join(', ') || 'Invalid workbook'));
   }
 
-  let totalImported = 0;
-  let totalUpdated = 0;
-  const sectionSummary = {};
+  const userId = user?.id;
+  if (!userId) {
+    throw new Error('Authenticated user ID is required to commit a price list.');
+  }
 
-  const findExisting = db.prepare('SELECT id FROM products WHERE item_name = ? AND section = ?');
-  const updateProduct = db.prepare(`
-    UPDATE products
-    SET s_no = ?, sale_rate = ?, dpl = ?, purc_rate = ?, hsn_sac = ?, main_unit = ?, cost = ?,
-        source_filename = ?, import_timestamp = datetime('now'), is_active = 1
-    WHERE id = ?
-  `);
+  const { storedFile = null, priceListName = null } = options;
+  let totalImported = 0;
+  const sectionSummary = {};
+  const paintsCount = parsedData.sections?.PAINTS?.items?.length || 0;
+  const accessCount = parsedData.sections?.ACCESS?.items?.length || 0;
+  const totalCount = paintsCount + accessCount;
+
+  if (totalCount === 0) {
+    throw new Error('Parsed workbook contains 0 valid product rows.');
+  }
+
+  const cleanName = (priceListName || parsedData.filename || 'Price List')
+    .replace(/\.(xlsx|xls|csv)$/i, '')
+    .trim()
+    .slice(0, 120) || 'Price List';
+
+  let createdPriceListId = null;
+  let nextVersion = 1;
+
   const insertProduct = db.prepare(`
-    INSERT INTO products (s_no, item_name, details, sale_rate, dpl, purc_rate, hsn_sac, main_unit, cost, section, source_filename, import_timestamp, is_active)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), 1)
+    INSERT INTO products (
+      user_id, price_list_id, s_no, item_name, details, sale_rate, dpl, purc_rate, hsn_sac, main_unit, cost,
+      section, source_filename, import_timestamp, is_active, version, updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), 1, 1, datetime('now'))
   `);
 
   const transaction = db.transaction(() => {
-    for (const [section, data] of Object.entries(parsedData.sections)) {
-      let count = 0;
-      for (const item of data.items) {
-        const existing = findExisting.get(item.item_name, item.section);
-        if (existing) {
-          updateProduct.run(
-            item.s_no,
-            item.sale_rate,
-            item.dpl,
-            item.purc_rate,
-            item.hsn_sac,
-            item.main_unit,
-            item.cost,
-            parsedData.filename,
-            existing.id
-          );
-          totalUpdated++;
-        } else {
-          insertProduct.run(
-            item.s_no,
-            item.item_name,
-            item.details || '',
-            item.sale_rate,
-            item.dpl,
-            item.purc_rate,
-            item.hsn_sac,
-            item.main_unit,
-            item.cost,
-            item.section,
-            parsedData.filename
-          );
-          totalImported++;
-        }
-        count++;
+    const verRow = db.prepare('SELECT COALESCE(MAX(version), 0) as maxVer FROM price_lists WHERE user_id = ?').get(userId);
+    nextVersion = (verRow?.maxVer || 0) + 1;
+
+    // Archive prior active price list versions for THIS user without deleting history
+    db.prepare(`
+      UPDATE price_lists
+      SET is_active = 0,
+          status = CASE WHEN status = 'deleted' THEN 'deleted' ELSE 'archived' END,
+          updated_at = datetime('now')
+      WHERE user_id = ? AND is_active = 1
+    `).run(userId);
+
+    // Deactivate products of prior versions for THIS user (they remain preserved under their price_list_id)
+    db.prepare(`
+      UPDATE products
+      SET is_active = 0, updated_at = datetime('now')
+      WHERE user_id = ? AND is_active = 1
+    `).run(userId);
+
+    for (const [section, data] of Object.entries(parsedData.sections || {})) {
+      sectionSummary[section] = data.items?.length || 0;
+    }
+
+    const plRes = db.prepare(`
+      INSERT INTO price_lists (
+        user_id, name, original_filename, file_id, file_hash, version, is_active, status,
+        item_count, paints_count, access_count, section_summary, created_at, updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, 1, 'active', ?, ?, ?, ?, datetime('now'), datetime('now'))
+    `).run(
+      userId,
+      cleanName,
+      parsedData.filename,
+      storedFile?.id || null,
+      parsedData.fileHash || storedFile?.file_hash || null,
+      nextVersion,
+      totalCount,
+      paintsCount,
+      accessCount,
+      JSON.stringify(sectionSummary)
+    );
+    createdPriceListId = Number(plRes.lastInsertRowid);
+
+    for (const [, data] of Object.entries(parsedData.sections || {})) {
+      for (const item of (data.items || [])) {
+        insertProduct.run(
+          userId,
+          createdPriceListId,
+          item.s_no,
+          item.item_name,
+          item.details || '',
+          item.sale_rate,
+          item.dpl || 0,
+          item.purc_rate || 0,
+          item.hsn_sac || '',
+          item.main_unit || 'Nos',
+          item.cost || 0,
+          item.section,
+          parsedData.filename
+        );
+        totalImported++;
       }
-      sectionSummary[section] = count;
     }
 
     // Insert into import_history
     const historyResult = db.prepare(`
-      INSERT INTO import_history (filename, file_hash, imported_by, rows_processed, rows_imported, rows_skipped, section_summary)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO import_history (
+        user_id, price_list_id, file_id, file_size, mime_type, version, status,
+        filename, file_hash, imported_by, rows_processed, rows_imported, rows_skipped, section_summary
+      )
+      VALUES (?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?, ?, ?, ?, ?)
     `).run(
+      userId,
+      createdPriceListId,
+      storedFile?.id || null,
+      storedFile?.file_size || null,
+      storedFile?.mime_type || null,
+      nextVersion,
       parsedData.filename,
       parsedData.fileHash,
       user?.name || 'Administrator',
-      parsedData.validRows,
-      totalImported + totalUpdated,
+      parsedData.validRows || totalImported,
+      totalImported,
       0,
       JSON.stringify(sectionSummary)
     );
 
+    db.prepare(`
+      INSERT INTO settings (key, value, updated_at)
+      VALUES ('skip_auto_seed', '1', datetime('now'))
+      ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')
+    `).run();
+
     // Record in audit_logs
     logAudit(
-      user?.id || 1,
-      user?.email || 'admin@udhayam.com',
-      user?.role || 'admin',
+      userId,
+      user?.email || 'unknown@udhayam.com',
+      user?.role || 'staff',
       'IMPORT_RATE_SHEET',
-      'IMPORT',
-      historyResult.lastInsertRowid,
-      `Imported rate sheet "${parsedData.filename}": ${totalImported} new, ${totalUpdated} updated. Summary: ${JSON.stringify(sectionSummary)}`
+      'PRICE_LIST',
+      createdPriceListId,
+      `Imported price list "${parsedData.filename}" (v${nextVersion}, import #${historyResult.lastInsertRowid}): ${totalImported} products. Summary: ${JSON.stringify(sectionSummary)}`
     );
   });
 
@@ -235,10 +294,16 @@ function commitImport(parsedData, user) {
 
   return {
     success: true,
+    priceListId: createdPriceListId,
+    version: nextVersion,
+    name: cleanName,
     filename: parsedData.filename,
-    totalProcessed: parsedData.validRows,
+    fileId: storedFile?.id || null,
+    fileUrl: storedFile?.id ? `/api/files/${storedFile.id}/download` : null,
+    storageProvider: storedFile?.storage_provider || null,
+    totalProcessed: parsedData.validRows || totalImported,
     totalImported,
-    totalUpdated,
+    totalUpdated: 0,
     sectionSummary
   };
 }

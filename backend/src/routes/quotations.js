@@ -7,6 +7,8 @@ const { requireAuth } = require('../middleware/auth');
 const { generateQuotationPdf } = require('../services/pdfService');
 const { getQuotationPdfFilename } = require('../utils/filenameHelper');
 const { calculateQuotationFinancials } = require('../utils/quotationEngine');
+const { storeUploadedFile } = require('../services/cloudFileService');
+const { publishSyncEvent } = require('../services/syncService');
 
 router.use(requireAuth);
 
@@ -66,10 +68,11 @@ router.post('/', (req, res) => {
       finalCustomerId = existingCust.id;
     } else {
       const newCust = db.prepare(`
-        INSERT INTO customers (user_id, name, phone, email, address, gstin)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO customers (user_id, name, phone, email, address, gstin, version)
+        VALUES (?, ?, ?, ?, ?, ?, 1)
       `).run(userId, customer_name.trim(), cleanPhone, customer_email.trim(), customer_address.trim(), (customer_gstin || '').trim());
       finalCustomerId = newCust.lastInsertRowid;
+      publishSyncEvent({ userId, module: 'customers', action: 'created', entityId: finalCustomerId, version: 1, sourceDevice: req.headers['x-device-id'] || null });
     }
   }
 
@@ -99,7 +102,7 @@ router.post('/', (req, res) => {
   const processedItems = [];
   const priceOverrides = [];
 
-  const getProduct = db.prepare('SELECT id, item_name, details, sale_rate, hsn_sac, main_unit FROM products WHERE id = ?');
+  const getProduct = db.prepare('SELECT id, item_name, details, sale_rate, hsn_sac, main_unit FROM products WHERE id = ? AND user_id = ?');
 
   for (const it of consolidatedItems) {
     const rawQty = parseFloat(it.quantity);
@@ -108,7 +111,7 @@ router.post('/', (req, res) => {
     let originalProduct = null;
 
     if (it.product_id) {
-      originalProduct = getProduct.get(it.product_id);
+      originalProduct = getProduct.get(it.product_id, userId);
       if (originalProduct) {
         catalogRate = originalProduct.sale_rate;
       }
@@ -267,12 +270,22 @@ router.post('/', (req, res) => {
   const createdItems = db.prepare('SELECT * FROM quotation_items WHERE quotation_id = ? ORDER BY id ASC').all(quotationId);
   const fullQuotation = { ...createdQuote, items: createdItems };
 
+  publishSyncEvent({
+    userId,
+    module: 'quotations',
+    action: 'created',
+    entityId: quotationId,
+    version: createdQuote?.version || 1,
+    sourceDevice: req.headers['x-device-id'] || null
+  });
+
   res.json({
     success: true,
     id: quotationId,
     quotation_number: quoteNumber,
     customer_id: finalCustomerId,
     grand_total: grandTotal,
+    version: createdQuote?.version || 1,
     quotation: fullQuotation,
     message: `Quotation ${quoteNumber} created successfully`
   });
@@ -379,6 +392,7 @@ router.delete('/reset', (req, res) => {
   });
 
   transaction();
+  publishSyncEvent({ userId, module: 'quotations', action: 'reset', sourceDevice: req.headers['x-device-id'] || null });
 
   res.json({
     success: true,
@@ -401,18 +415,28 @@ router.get('/:id', (req, res) => {
 
 // PATCH /api/quotations/:id/status - Update user-owned quotation status
 router.patch('/:id/status', (req, res) => {
-  const { status } = req.body;
+  const { status, expected_version } = req.body;
   const validStatuses = ['Draft', 'Created', 'Shared', 'Accepted', 'Rejected', 'Expired'];
   if (!validStatuses.includes(status)) {
     return res.status(400).json({ error: `Invalid status. Must be one of: ${validStatuses.join(', ')}` });
   }
 
-  const quote = db.prepare('SELECT id, quotation_number FROM quotations WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
+  const quote = db.prepare('SELECT * FROM quotations WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
   if (!quote) {
     return res.status(404).json({ error: 'Quotation not found' });
   }
 
-  db.prepare("UPDATE quotations SET status = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?").run(status, quote.id, req.user.id);
+  if (expected_version != null && Number(expected_version) !== Number(quote.version || 1)) {
+    const latestItems = db.prepare('SELECT * FROM quotation_items WHERE quotation_id = ? ORDER BY id ASC').all(quote.id);
+    return res.status(409).json({
+      error: 'This quotation was modified on another device. Reloading latest version.',
+      code: 'VERSION_CONFLICT',
+      latestRecord: { ...quote, items: latestItems }
+    });
+  }
+
+  db.prepare("UPDATE quotations SET status = ?, version = COALESCE(version, 1) + 1, updated_at = datetime('now') WHERE id = ? AND user_id = ?").run(status, quote.id, req.user.id);
+  const newVer = Number(quote.version || 1) + 1;
 
   logAudit(
     req.user.id,
@@ -424,7 +448,16 @@ router.patch('/:id/status', (req, res) => {
     `Updated status of ${quote.quotation_number} to "${status}"`
   );
 
-  res.json({ success: true, status });
+  publishSyncEvent({
+    userId: req.user.id,
+    module: 'quotations',
+    action: 'status_updated',
+    entityId: quote.id,
+    version: newVer,
+    sourceDevice: req.headers['x-device-id'] || null
+  });
+
+  res.json({ success: true, status, version: newVer });
 });
 
 // PUT /api/quotations/:id - Edit existing user-owned quotation
@@ -452,8 +485,18 @@ router.put('/:id', (req, res) => {
     paper_format = 'A4',
     validity_date,
     notes = '',
-    status = quote.status || 'Created'
+    status = quote.status || 'Created',
+    expected_version
   } = req.body;
+
+  if (expected_version != null && Number(expected_version) !== Number(quote.version || 1)) {
+    const latestItems = db.prepare('SELECT * FROM quotation_items WHERE quotation_id = ? ORDER BY id ASC').all(quote.id);
+    return res.status(409).json({
+      error: 'This quotation was edited on another device. Latest quotation data is loaded.',
+      code: 'VERSION_CONFLICT',
+      latestRecord: { ...quote, items: latestItems }
+    });
+  }
 
   if (!customer_name || !customer_name.trim()) {
     return res.status(400).json({ error: 'Customer name is required' });
@@ -483,10 +526,11 @@ router.put('/:id', (req, res) => {
       finalCustomerId = existingCust.id;
     } else {
       const newCust = db.prepare(`
-        INSERT INTO customers (user_id, name, phone, email, address, gstin)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO customers (user_id, name, phone, email, address, gstin, version)
+        VALUES (?, ?, ?, ?, ?, ?, 1)
       `).run(userId, customer_name.trim(), cleanPhone, customer_email.trim(), customer_address.trim(), (customer_gstin || '').trim());
       finalCustomerId = newCust.lastInsertRowid;
+      publishSyncEvent({ userId, module: 'customers', action: 'created', entityId: finalCustomerId, version: 1, sourceDevice: req.headers['x-device-id'] || null });
     }
   }
 
@@ -515,7 +559,7 @@ router.put('/:id', (req, res) => {
   const processedItems = [];
   const priceOverrides = [];
 
-  const getProduct = db.prepare('SELECT id, item_name, details, sale_rate, hsn_sac, main_unit FROM products WHERE id = ?');
+  const getProduct = db.prepare('SELECT id, item_name, details, sale_rate, hsn_sac, main_unit FROM products WHERE id = ? AND user_id = ?');
 
   for (const it of consolidatedItems) {
     const rawQty = parseFloat(it.quantity);
@@ -524,7 +568,7 @@ router.put('/:id', (req, res) => {
     let originalProduct = null;
 
     if (it.product_id) {
-      originalProduct = getProduct.get(it.product_id);
+      originalProduct = getProduct.get(it.product_id, userId);
       if (originalProduct) {
         catalogRate = originalProduct.sale_rate;
       }
@@ -608,8 +652,9 @@ router.put('/:id', (req, res) => {
         grand_total = ?,
         paper_format = ?,
         notes = ?,
+        version = COALESCE(version, 1) + 1,
         updated_at = datetime('now')
-      WHERE id = ?
+      WHERE id = ? AND user_id = ?
     `).run(
       finalCustomerId,
       customer_name.trim(),
@@ -632,7 +677,8 @@ router.put('/:id', (req, res) => {
       grandTotal,
       targetFormat,
       notes.trim(),
-      quote.id
+      quote.id,
+      userId
     );
 
     // Delete existing line items and re-insert fresh items
@@ -674,10 +720,23 @@ router.put('/:id', (req, res) => {
 
   transaction();
 
+  const updatedQuote = db.prepare('SELECT * FROM quotations WHERE id = ?').get(quote.id);
+  const updatedItems = db.prepare('SELECT * FROM quotation_items WHERE quotation_id = ? ORDER BY id ASC').all(quote.id);
+  publishSyncEvent({
+    userId,
+    module: 'quotations',
+    action: 'updated',
+    entityId: quote.id,
+    version: updatedQuote?.version || 1,
+    sourceDevice: req.headers['x-device-id'] || null
+  });
+
   res.json({
     success: true,
     id: quote.id,
     quotation_number: quote.quotation_number,
+    version: updatedQuote?.version || 1,
+    quotation: { ...updatedQuote, items: updatedItems },
     grand_total: grandTotal,
     message: `Quotation ${quote.quotation_number} updated successfully`
   });
@@ -706,6 +765,13 @@ router.delete('/:id', (req, res) => {
   });
 
   transaction();
+  publishSyncEvent({
+    userId: req.user.id,
+    module: 'quotations',
+    action: 'deleted',
+    entityId: quote.id,
+    sourceDevice: req.headers['x-device-id'] || null
+  });
 
   res.json({
     success: true,
@@ -801,6 +867,14 @@ router.post('/:id/duplicate', (req, res) => {
   });
 
   transaction();
+  publishSyncEvent({
+    userId: req.user.id,
+    module: 'quotations',
+    action: 'created',
+    entityId: newQuoteId,
+    version: 1,
+    sourceDevice: req.headers['x-device-id'] || null
+  });
 
   res.json({
     success: true,
@@ -828,6 +902,8 @@ router.get('/:id/pdf', async (req, res) => {
     const settingsRows = db.prepare('SELECT key, value FROM settings').all();
     const settings = {};
     settingsRows.forEach(r => settings[r.key] = r.value);
+    const userSettingsRows = db.prepare('SELECT key, value FROM user_settings WHERE user_id = ?').all(req.user.id);
+    userSettingsRows.forEach(r => settings[r.key] = r.value);
 
     const filename = getQuotationPdfFilename(quote.customer_name, quote.quotation_number);
     const disposition = req.query.download === 'true' ? 'attachment' : 'inline';
@@ -849,13 +925,21 @@ router.get('/:id/pdf', async (req, res) => {
 // POST /api/quotations/:id/audit-share - Record WhatsApp or Email sharing
 router.post('/:id/audit-share', (req, res) => {
   const { channel, recipient } = req.body;
-  const quote = db.prepare('SELECT id, quotation_number, status FROM quotations WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
+  const quote = db.prepare('SELECT id, quotation_number, status, version FROM quotations WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
   if (!quote) {
     return res.status(404).json({ error: 'Quotation not found' });
   }
 
   if (quote.status === 'Created' || quote.status === 'Draft') {
-    db.prepare("UPDATE quotations SET status = 'Shared', updated_at = datetime('now') WHERE id = ? AND user_id = ?").run(quote.id, req.user.id);
+    db.prepare("UPDATE quotations SET status = 'Shared', version = COALESCE(version, 1) + 1, updated_at = datetime('now') WHERE id = ? AND user_id = ?").run(quote.id, req.user.id);
+    publishSyncEvent({
+      userId: req.user.id,
+      module: 'quotations',
+      action: 'status_updated',
+      entityId: quote.id,
+      version: Number(quote.version || 1) + 1,
+      sourceDevice: req.headers['x-device-id'] || null
+    });
   }
 
   logAudit(
@@ -887,7 +971,7 @@ const pdfUpload = multer({
   }
 });
 
-// POST /api/quotations/upload-optech-pdf - Parse Optech software quote PDF and auto-match products
+// POST /api/quotations/upload-optech-pdf - Parse Optech software quote PDF and persist source file
 router.post('/upload-optech-pdf', (req, res, next) => {
   pdfUpload.any()(req, res, (err) => {
     if (err) {
@@ -906,7 +990,16 @@ router.post('/upload-optech-pdf', (req, res, next) => {
 
     const t0 = Date.now();
     const requestId = `optech-${t0.toString(36)}`;
-    const parsedData = await processOptechPdf(req.file.buffer);
+    const storedSource = await storeUploadedFile({
+      userId: req.user.id,
+      category: 'optech_pdf',
+      buffer: req.file.buffer,
+      originalFilename: req.file.originalname,
+      mimeType: req.file.mimetype || 'application/pdf',
+      version: 1
+    });
+
+    const parsedData = await processOptechPdf(req.file.buffer, { userId: req.user.id });
     const totalMs = Date.now() - t0;
     if (process.env.NODE_ENV !== 'test') {
       console.log(`[PERF][${requestId}] upload-optech-pdf totalMs=${totalMs} items=${parsedData.items?.length || 0}`);
@@ -925,6 +1018,8 @@ router.post('/upload-optech-pdf', (req, res, next) => {
     res.json({
       success: true,
       filename: req.file.originalname,
+      source_file_id: storedSource?.id || null,
+      source_file_url: storedSource?.id ? `/api/files/${storedSource.id}/download` : null,
       ...parsedData
     });
   } catch (error) {

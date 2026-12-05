@@ -54,7 +54,7 @@ function matchProduct(queryText, options = {}) {
     };
   }
 
-  const catalog = getIndexedProducts();
+  const catalog = getIndexedProducts(options.userId || null, options.priceListId || null);
 
   // 1. Normalization
   const normalizedQuery = normalizeQuery(queryText);

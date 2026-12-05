@@ -121,13 +121,33 @@ function levenshteinDistance(s1, s2) {
   return d[m][n];
 }
 
-// In-Memory Cached & Normalized Index of all 8,000+ products
-let cachedProducts = null;
-let lastCacheTimestamp = 0;
+// Per-User & Per-Price-List Cached Index of products
+const userCatalogCache = new Map();
 
-function invalidateProductCache() {
-  cachedProducts = null;
-  lastCacheTimestamp = 0;
+function getActivePriceList(userId) {
+  if (!userId) return null;
+  return db.prepare(`
+    SELECT id, user_id, name, original_filename, file_id, file_hash, version,
+           is_active, status, item_count, paints_count, access_count, section_summary,
+           created_at, updated_at
+    FROM price_lists
+    WHERE user_id = ? AND is_active = 1 AND status != 'deleted'
+    ORDER BY version DESC, id DESC
+    LIMIT 1
+  `).get(userId);
+}
+
+function invalidateProductCache(userId = null) {
+  if (!userId) {
+    userCatalogCache.clear();
+    return;
+  }
+  const prefix = `${userId}:`;
+  for (const key of userCatalogCache.keys()) {
+    if (key.startsWith(prefix)) {
+      userCatalogCache.delete(key);
+    }
+  }
 }
 
 function extractStructuredDetails(rawName, rawDetails, specs, colours, types, section) {
@@ -289,21 +309,50 @@ function getBaseNorm(prod) {
     .replace(/(gst|spl|nrml|k)/g, '');
 }
 
-let cachedProductsBySection = null;
-let cachedSisterLookup = new Map();
-
-function getIndexedProducts() {
+function getCatalogEntry(userId = null, explicitPriceListId = null) {
   const now = Date.now();
-  if (cachedProducts && (now - lastCacheTimestamp < 60000)) {
-    return cachedProducts;
+  let targetListId = explicitPriceListId || null;
+  if (userId && !targetListId) {
+    const activePl = getActivePriceList(userId);
+    targetListId = activePl ? activePl.id : null;
   }
-  cachedProductsBySection = null;
-  cachedSisterLookup = new Map();
+  const cacheKey = `${userId || 'global'}:${targetListId || 'default'}`;
+  const cached = userCatalogCache.get(cacheKey);
+  if (cached && (now - cached.timestamp < 60000)) {
+    return cached;
+  }
 
   try {
-    const rows = db.prepare('SELECT id, s_no, item_name, details, sale_rate, dpl, purc_rate, hsn_sac, main_unit, cost, section, is_active FROM products WHERE is_active = 1 ORDER BY s_no ASC, id ASC').all();
+    let rows = [];
+    if (userId) {
+      if (targetListId) {
+        rows = db.prepare(`
+          SELECT id, user_id, price_list_id, version, updated_at, s_no, item_name, details,
+                 sale_rate, dpl, purc_rate, hsn_sac, main_unit, cost, section, is_active
+          FROM products
+          WHERE is_active = 1 AND user_id = ? AND price_list_id = ?
+          ORDER BY s_no ASC, id ASC
+        `).all(userId, targetListId);
+      } else {
+        rows = db.prepare(`
+          SELECT id, user_id, price_list_id, version, updated_at, s_no, item_name, details,
+                 sale_rate, dpl, purc_rate, hsn_sac, main_unit, cost, section, is_active
+          FROM products
+          WHERE is_active = 1 AND user_id = ?
+          ORDER BY s_no ASC, id ASC
+        `).all(userId);
+      }
+    } else {
+      rows = db.prepare(`
+        SELECT id, user_id, price_list_id, version, updated_at, s_no, item_name, details,
+               sale_rate, dpl, purc_rate, hsn_sac, main_unit, cost, section, is_active
+        FROM products
+        WHERE is_active = 1
+        ORDER BY s_no ASC, id ASC
+      `).all();
+    }
 
-    cachedProducts = rows.map(p => {
+    const products = rows.map(p => {
       const rawName = p.item_name || '';
       const rawDetails = p.details || '';
       const words = rawName.toLowerCase().split(/[\s\-\.\/\"\'\(\)\[\]\_\+\,]+/).filter(Boolean);
@@ -385,21 +434,32 @@ function getIndexedProducts() {
       };
     });
 
-    cachedProductsBySection = new Map();
-    for (const item of cachedProducts) {
+    const bySection = new Map();
+    for (const item of products) {
       if (!item.specs || item.specs.length === 0) continue;
-      if (!cachedProductsBySection.has(item.section)) {
-        cachedProductsBySection.set(item.section, []);
+      if (!bySection.has(item.section)) {
+        bySection.set(item.section, []);
       }
-      cachedProductsBySection.get(item.section).push(item);
+      bySection.get(item.section).push(item);
     }
 
-    lastCacheTimestamp = now;
-    return cachedProducts;
+    const entry = {
+      products,
+      bySection,
+      sisterMemo: new Map(),
+      timestamp: now
+    };
+    if (userCatalogCache.size > 100) userCatalogCache.clear();
+    userCatalogCache.set(cacheKey, entry);
+    return entry;
   } catch (err) {
     console.error('Failed to load products for index:', err);
-    return [];
+    return { products: [], bySection: new Map(), sisterMemo: new Map(), timestamp: now };
   }
+}
+
+function getIndexedProducts(userId = null, priceListId = null) {
+  return getCatalogEntry(userId, priceListId).products;
 }
 
 const SIZE_ORDER = [
@@ -413,19 +473,21 @@ const SIZE_ORDER = [
  * Discovers all sister volumes/weights/dimensions for a given product line
  * e.g., for UDHAYAM MANJAL 10LT -> 500ML (₹80), 1LT (₹150), 4LT (₹580), 10LT (₹1450), 20LT (₹2900)
  */
-function getSisterSizes(prod) {
+function getSisterSizes(prod, options = {}) {
   if (!prod) return [];
-  getIndexedProducts();
+  const effectiveUserId = options.userId ?? prod.user_id ?? null;
+  const effectiveListId = options.priceListId ?? prod.price_list_id ?? null;
+  const entry = getCatalogEntry(effectiveUserId, effectiveListId);
   const currentSize = (prod.specs && prod.specs.length > 0) ? prod.specs[0] : '';
   const baseNorm = getBaseNorm(prod);
 
   if (baseNorm.length < 3) return [];
 
   const cacheKey = `${prod.section || ''}::${baseNorm}`;
-  let baseSisters = cachedSisterLookup.get(cacheKey);
+  let baseSisters = entry.sisterMemo.get(cacheKey);
 
   if (!baseSisters) {
-    const sectionItems = (cachedProductsBySection && cachedProductsBySection.get(prod.section)) || [];
+    const sectionItems = (entry.bySection && entry.bySection.get(prod.section)) || [];
     const seenSizes = new Set();
     baseSisters = [];
 
@@ -457,7 +519,7 @@ function getSisterSizes(prod) {
       return a.sale_rate - b.sale_rate;
     });
 
-    cachedSisterLookup.set(cacheKey, baseSisters);
+    entry.sisterMemo.set(cacheKey, baseSisters);
   }
 
   return baseSisters.map((s) => ({
@@ -598,11 +660,11 @@ function parseSearchQuery(query) {
  * 'asac2g20lt', 'SP39', 'SP-39', 'SP 39', 'goldenbrown', or 'putty 40kg',
  * it effortlessly finds and ranks the exact product at the top.
  */
-function searchProductsSmart({ search = '', section, limit = null, page = 1, isAdmin = false }) {
+function searchProductsSmart({ search = '', section, limit = null, page = 1, isAdmin = false, userId = null, priceListId = null }) {
   const parsed = parseSearchQuery(search);
   const { cleanNormQuery, normTokens, extractedSpecs, extractedColours, extractedTypes, normalized, didYouMean } = parsed;
 
-  const catalog = getIndexedProducts();
+  const catalog = getIndexedProducts(userId, priceListId);
 
   // If query is blank, return standard listing
   if (!cleanNormQuery) {
@@ -835,7 +897,7 @@ function searchProductsSmart({ search = '', section, limit = null, page = 1, isA
   // Attach sister sizes for 1-click pack size switching
   returnProducts = returnProducts.map(p => ({
     ...p,
-    availableSizes: getSisterSizes(p)
+    availableSizes: getSisterSizes(p, { userId, priceListId })
   }));
 
   return {
@@ -863,6 +925,7 @@ module.exports = {
   extractProductSpecs,
   extractStructuredDetails,
   getIndexedProducts,
+  getActivePriceList,
   getSisterSizes,
   levenshteinDistance,
   invalidateProductCache

@@ -18,6 +18,7 @@ const {
   dispatchSecurityAlert,
   recordLoginEvent
 } = require('../services/securityService');
+const { publishSyncEvent } = require('../services/syncService');
 
 function formatUserResponse(user) {
   if (!user) return null;
@@ -30,6 +31,7 @@ function formatUserResponse(user) {
     division: user.division || 'Paint Division',
     designation: user.designation || '',
     avatar_url: user.avatar_url || null,
+    version: user.version || 1,
     updated_at: user.updated_at || null
   };
 }
@@ -224,7 +226,7 @@ router.get('/me', (req, res) => {
     });
   }
   const freshUser = db.prepare(`
-    SELECT id, name, email, role, phone, division, designation, avatar_url, updated_at
+    SELECT id, name, email, role, phone, division, designation, avatar_url, version, updated_at
     FROM users WHERE id = ?
   `).get(req.user.id);
   if (!freshUser) {
@@ -291,13 +293,29 @@ router.post('/users', requireAdmin, (req, res) => {
   }
 });
 
-// PUT /api/auth/profile - Persistent authenticated profile update
+// PUT /api/auth/profile - Persistent authenticated profile update with optimistic concurrency check
 router.put('/profile', requireAuth, async (req, res) => {
   const userId = req.user.id;
-  const { name, email, password, phone, division, designation } = req.body || {};
+  const { name, email, password, phone, division, designation, expected_version } = req.body || {};
 
   if (!name || !String(name).trim() || !email || !String(email).trim()) {
     return res.status(400).json({ error: 'Name and email are required' });
+  }
+
+  const currentProfile = db.prepare(`
+    SELECT id, name, email, role, phone, division, designation, avatar_url, version, updated_at
+    FROM users WHERE id = ?
+  `).get(userId);
+  if (!currentProfile) {
+    return res.status(404).json({ error: 'User account not found' });
+  }
+
+  if (expected_version != null && Number(expected_version) !== Number(currentProfile.version || 1)) {
+    return res.status(409).json({
+      error: 'Your profile was updated from another device. Latest profile loaded.',
+      code: 'VERSION_CONFLICT',
+      latestRecord: formatUserResponse(currentProfile)
+    });
   }
 
   const cleanName = String(name).trim();
@@ -315,7 +333,8 @@ router.put('/profile', requireAuth, async (req, res) => {
     if (password && String(password).trim()) {
       db.prepare(`
         UPDATE users
-        SET name = ?, email = ?, phone = ?, division = ?, designation = ?, password_hash = ?, updated_at = datetime('now')
+        SET name = ?, email = ?, phone = ?, division = ?, designation = ?, password_hash = ?,
+            version = COALESCE(version, 1) + 1, updated_at = datetime('now')
         WHERE id = ?
       `).run(
         cleanName,
@@ -329,7 +348,8 @@ router.put('/profile', requireAuth, async (req, res) => {
     } else {
       db.prepare(`
         UPDATE users
-        SET name = ?, email = ?, phone = ?, division = ?, designation = ?, updated_at = datetime('now')
+        SET name = ?, email = ?, phone = ?, division = ?, designation = ?,
+            version = COALESCE(version, 1) + 1, updated_at = datetime('now')
         WHERE id = ?
       `).run(
         cleanName,
@@ -342,7 +362,7 @@ router.put('/profile', requireAuth, async (req, res) => {
     }
 
     const updated = db.prepare(`
-      SELECT id, name, email, role, phone, division, designation, avatar_url, updated_at
+      SELECT id, name, email, role, phone, division, designation, avatar_url, version, updated_at
       FROM users WHERE id = ?
     `).get(userId);
 
@@ -354,6 +374,15 @@ router.put('/profile', requireAuth, async (req, res) => {
       title: 'Profile Information Updated',
       message: `Your account profile (${updated.name}, ${updated.email}) was updated.`,
       metadata: { updated_at: updated.updated_at }
+    });
+
+    publishSyncEvent({
+      userId,
+      module: 'profile',
+      action: 'updated',
+      entityId: userId,
+      version: updated.version || 1,
+      sourceDevice: req.headers['x-device-id'] || null
     });
 
     res.json({

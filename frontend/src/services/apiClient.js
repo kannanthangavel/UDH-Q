@@ -90,12 +90,72 @@ export function getUploadUrl(url) {
 
 export const CANONICAL_RENDER_URL = 'https://ud-qm-backend.onrender.com';
 
+export function getDeviceId() {
+  try {
+    if (typeof window === 'undefined') return 'server';
+    let id = sessionStorage.getItem('udqm_device_id');
+    if (!id) {
+      id = 'dev_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+      sessionStorage.setItem('udqm_device_id', id);
+    }
+    return id;
+  } catch {
+    return 'dev_browser';
+  }
+}
+
 export function warmUpBackend() {
   if (typeof window === 'undefined') return;
   if (!window.location.hostname.includes('vercel.app')) return;
   try {
     fetch(`${CANONICAL_RENDER_URL}/api/health`, { mode: 'no-cors', cache: 'no-store' }).catch(() => {});
   } catch (e) {}
+}
+
+export async function downloadStoredFileFromApi(endpoint, fallbackFilename = 'download') {
+  const token = getStoredToken();
+  const headers = { 'X-Device-Id': getDeviceId() };
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+
+  const res = await fetch(getApiUrl(endpoint), {
+    method: 'GET',
+    credentials: 'include',
+    cache: 'no-store',
+    headers
+  });
+
+  if (res.status === 401 && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('udqm:unauthorized', { detail: { code: 'SESSION_REVOKED_OR_EXPIRED' } }));
+    throw new Error('Your session expired. Please sign in again.');
+  }
+
+  if (!res.ok) {
+    const errJson = await res.json().catch(() => ({}));
+    throw new Error(errJson.error || `Failed to download file (HTTP ${res.status})`);
+  }
+
+  const blob = await res.blob();
+  const filename = parseContentDispositionFilename(res.headers.get('content-disposition'), fallbackFilename);
+  const objectUrl = window.URL.createObjectURL(blob);
+  try {
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename;
+    link.rel = 'noopener';
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    setTimeout(() => {
+      try {
+        document.body.removeChild(link);
+        window.URL.revokeObjectURL(objectUrl);
+      } catch {}
+    }, 10000);
+  } catch (e) {
+    window.URL.revokeObjectURL(objectUrl);
+    throw e;
+  }
+  return filename;
 }
 
 if (typeof window !== 'undefined') {
@@ -206,15 +266,16 @@ export async function fetchBinaryPdfBlob(endpointOrUrl, { retries = 2, timeoutMs
   throw lastErr || new Error('PDF download failed');
 }
 
-export async function downloadPdfFromApi(endpointOrUrl, fallbackFilename = 'Quotation.pdf') {
-  const { blob, filename } = await fetchBinaryPdfBlob(endpointOrUrl);
-  const finalName = filename || fallbackFilename;
-  const objectUrl = window.URL.createObjectURL(blob);
-
+export function triggerBlobDownload(blob, filename = 'Quotation.pdf') {
+  if (!blob || blob.size < 100) {
+    throw new Error('Cannot download an empty or invalid PDF file.');
+  }
+  const safeBlob = blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' });
+  const objectUrl = window.URL.createObjectURL(safeBlob);
   try {
     const link = document.createElement('a');
     link.href = objectUrl;
-    link.download = finalName;
+    link.download = filename;
     link.rel = 'noopener';
     link.style.display = 'none';
     document.body.appendChild(link);
@@ -228,8 +289,13 @@ export async function downloadPdfFromApi(endpointOrUrl, fallbackFilename = 'Quot
       } catch {}
     }, 15000);
   }
+  return { filename, sizeBytes: safeBlob.size };
+}
 
-  return { filename: finalName, sizeBytes: blob.size };
+export async function downloadPdfFromApi(endpointOrUrl, fallbackFilename = 'Quotation.pdf') {
+  const { blob, filename } = await fetchBinaryPdfBlob(endpointOrUrl);
+  const finalName = filename || fallbackFilename;
+  return triggerBlobDownload(blob, finalName);
 }
 
 export async function checkBackendHealth(customOrigin = null) {
@@ -294,6 +360,7 @@ export async function request(endpoint, options = {}) {
       'Cache-Control': 'no-cache, no-store, must-revalidate',
       'Pragma': 'no-cache',
       'Expires': '0',
+      'X-Device-Id': getDeviceId(),
       ...options.headers
     };
 
@@ -374,7 +441,14 @@ export async function request(endpoint, options = {}) {
       }
       if (isJson) {
         const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.error || `Request failed with status ${response.status}`);
+        const err = new Error(errorData.error || `Request failed with status ${response.status}`);
+        err.status = response.status;
+        err.code = errorData.code || null;
+        err.latestRecord = errorData.latestRecord || null;
+        err.latestDraft = errorData.latestDraft || null;
+        err.latestVersion = errorData.latestVersion ?? null;
+        err.data = errorData;
+        throw err;
       }
       if (response.status === 502 || response.status === 503 || response.status === 504 || response.status === 405) {
         throw new Error('UD-QM cloud backend is finishing startup. Please retry in 10-15 seconds.');

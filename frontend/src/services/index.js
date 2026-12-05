@@ -12,11 +12,16 @@ import {
   getStoredToken,
   setStoredToken,
   downloadPdfFromApi,
-  fetchBinaryPdfBlob
+  triggerBlobDownload,
+  fetchBinaryPdfBlob,
+  downloadStoredFileFromApi,
+  getDeviceId
 } from './apiClient';
 import { authApi } from './authApi';
 import { customerApi } from './customerApi';
 import { productApi } from './productApi';
+import { priceListApi } from './priceListApi';
+import { syncApi } from './syncApi';
 import { quotationApi } from './quotationApi';
 import { conversionApi } from './conversionApi';
 import { whatsappApi } from './whatsappApi';
@@ -40,10 +45,15 @@ export {
   getStoredToken,
   setStoredToken,
   downloadPdfFromApi,
+  triggerBlobDownload,
   fetchBinaryPdfBlob,
+  downloadStoredFileFromApi,
+  getDeviceId,
   authApi,
   customerApi,
   productApi,
+  priceListApi,
+  syncApi,
   quotationApi,
   conversionApi,
   whatsappApi,
@@ -62,6 +72,8 @@ export const api = {
   ...authApi,
   ...dashboardApi,
   ...productApi,
+  ...priceListApi,
+  ...syncApi,
   ...whatsappApi,
   ...importsApi,
   ...quotationApi,
