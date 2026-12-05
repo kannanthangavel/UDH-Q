@@ -9,15 +9,21 @@ import {
   getQuickDownloadUrl,
   checkBackendHealth,
   API_BASE,
-  getStoredToken
+  getStoredToken,
+  setStoredToken,
+  downloadPdfFromApi,
+  fetchBinaryPdfBlob
 } from './apiClient';
 import { authApi } from './authApi';
 import { customerApi } from './customerApi';
 import { productApi } from './productApi';
 import { quotationApi } from './quotationApi';
+import { conversionApi } from './conversionApi';
 import { whatsappApi } from './whatsappApi';
 import { receiptApi } from './receiptApi';
 import { supplierBillApi } from './supplierBillApi';
+import { securityApi } from './securityApi';
+import { integrationsApi } from './integrationsApi';
 import { settingsApi, dashboardApi, importsApi, auditApi } from './settingsApi';
 
 export {
@@ -32,20 +38,26 @@ export {
   checkBackendHealth,
   API_BASE,
   getStoredToken,
+  setStoredToken,
+  downloadPdfFromApi,
+  fetchBinaryPdfBlob,
   authApi,
   customerApi,
   productApi,
   quotationApi,
+  conversionApi,
   whatsappApi,
   receiptApi,
   supplierBillApi,
+  securityApi,
+  integrationsApi,
   settingsApi,
   dashboardApi,
   importsApi,
   auditApi
 };
 
-// Unified API client for seamless backward-compatibility
+// Unified API client
 export const api = {
   ...authApi,
   ...dashboardApi,
@@ -53,9 +65,12 @@ export const api = {
   ...whatsappApi,
   ...importsApi,
   ...quotationApi,
+  ...conversionApi,
   ...receiptApi,
   ...supplierBillApi,
   ...customerApi,
+  ...securityApi,
+  ...integrationsApi,
   ...settingsApi,
   ...auditApi
 };

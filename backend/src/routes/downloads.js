@@ -34,8 +34,11 @@ router.get('/quote/:identifier', async (req, res) => {
     settingsRows.forEach(r => settings[r.key] = r.value);
 
     const filename = getQuotationPdfFilename(quote.customer_name, quote.quotation_number);
+    const disposition = req.query.download === 'true' ? 'attachment' : 'inline';
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+    res.setHeader('Content-Disposition', `${disposition}; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
 
     await generateQuotationPdf(quotationData, settings, res);
   } catch (err) {
@@ -71,8 +74,11 @@ router.get('/receipt/:identifier', async (req, res) => {
     }
 
     const filename = getReceiptPdfFilename(receipt.customer_name, receipt.receipt_number);
+    const disposition = req.query.download === 'true' ? 'attachment' : 'inline';
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+    res.setHeader('Content-Disposition', `${disposition}; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
 
     await generateReceiptPdf(receipt, settings, res);
   } catch (err) {

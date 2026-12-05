@@ -5,8 +5,10 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { db, logAudit } = require('../db/database');
-const { requireAdmin } = require('../middleware/auth');
+const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { getUploadsSubdir } = require('../utils/storagePaths');
+
+router.use(requireAuth);
 
 // Multer storage for logo / company profile image upload
 const logoStorage = multer.diskStorage({
@@ -282,8 +284,8 @@ router.delete('/qr-code', requireAdmin, (req, res) => {
   });
 });
 
-// GET /api/settings/api-key - Retrieve current API Key for n8n / external webhook integrations
-router.get('/api-key', (req, res) => {
+// GET /api/settings/api-key - Retrieve current API Key for n8n / external webhook integrations (Admin only)
+router.get('/api-key', requireAdmin, (req, res) => {
   let row = db.prepare("SELECT value FROM settings WHERE key = 'api_key'").get();
   if (!row || !row.value) {
     const generated = 'udqm_live_' + crypto.randomBytes(24).toString('hex');

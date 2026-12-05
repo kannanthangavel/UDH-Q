@@ -5,8 +5,10 @@ const path = require('path');
 const fs = require('fs');
 const { parseWorkbook, commitImport } = require('../services/excelService');
 const { invalidateProductCache } = require('../services/productSearchService');
-const { requireAdmin } = require('../middleware/auth');
+const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { db, logAudit } = require('../db/database');
+
+router.use(requireAuth);
 
 const upload = multer({
   storage: multer.memoryStorage(),

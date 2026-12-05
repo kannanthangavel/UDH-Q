@@ -1,22 +1,25 @@
 import React, { useState, useEffect } from 'react';
 import { 
   Printer, Download, X, FileText, CheckCircle2, ShieldCheck, 
-  Building2, Edit3, Trash2, ArrowRight, MessageSquare, Plus, Loader2 
+  Building2, Edit3, Trash2, ArrowRight, MessageSquare, Plus, Loader2, AlertCircle
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { getApiUrl, getUploadUrl } from '../api/client';
+import { getUploadUrl, downloadPdfFromApi } from '../api/client';
 import { numberToIndianWords } from '../utils/numberToWords';
 import { formatToDMY } from '../utils/dateHelper';
 import { calculateQuotationFinancials } from '../utils/quotationEngine';
 import { generateDynamicQrDataUrl } from '../services/qrService';
 
-export default function QuotationPdfModal({ quotation, onClose, onEdit, onDelete, onGoToQuotes, onNewQuotation, onShareWhatsApp }) {
+export default function QuotationPdfModal({ quotation, whatsappOnly = false, onClose, onEdit, onDelete, onGoToQuotes, onNewQuotation, onShareWhatsApp }) {
   if (!quotation) return null;
 
   const { settings } = useAuth();
   const [paperFormat, setPaperFormat] = useState(quotation.paper_format || 'A4');
   const [dynamicQrUrl, setDynamicQrUrl] = useState('');
   const [isDownloading, setIsDownloading] = useState(false);
+  const [downloadFeedback, setDownloadFeedback] = useState(null);
+  const isConversionDoc = Boolean(quotation.isConversion || quotation.whatsappOnly || quotation.source_type === 'optech_pdf');
+  const showOnlyWhatsapp = Boolean(whatsappOnly || quotation.whatsappOnly);
 
   const logoUrl = getUploadUrl(
     settings?.company_logo
@@ -77,27 +80,19 @@ export default function QuotationPdfModal({ quotation, onClose, onEdit, onDelete
   async function handleDownloadPdf() {
     if (isDownloading) return;
     setIsDownloading(true);
-    const downloadEndpoint = `/quotations/${quotation.id}/pdf?download=true&format=${paperFormat}`;
-    const directUrl = getApiUrl(downloadEndpoint);
+    setDownloadFeedback(null);
+    const downloadEndpoint = isConversionDoc
+      ? `/conversions/${quotation.id}/pdf?download=true&format=${paperFormat}`
+      : `/quotations/${quotation.id}/pdf?download=true&format=${paperFormat}`;
     const safeCust = (quotation.customer_name || 'Customer').trim().replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
     const safeQuoteNo = (quotation.quotation_number || 'Quote').trim().replace(/[^A-Za-z0-9\-]+/g, '_');
     const targetFilename = `${safeCust}_${safeQuoteNo}.pdf`;
 
     try {
-      const response = await fetch(directUrl);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const blob = await response.blob();
-      const objectUrl = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = objectUrl;
-      link.download = targetFilename;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => window.URL.revokeObjectURL(objectUrl), 1500);
+      const res = await downloadPdfFromApi(downloadEndpoint, targetFilename);
+      setDownloadFeedback({ type: 'success', text: `Downloaded ${res.filename}` });
     } catch (err) {
-      console.warn('Direct blob download failed, falling back to window.open:', err);
-      window.open(directUrl, '_blank');
+      setDownloadFeedback({ type: 'error', text: err.message || 'Failed to download PDF.' });
     } finally {
       setIsDownloading(false);
     }
@@ -529,6 +524,16 @@ export default function QuotationPdfModal({ quotation, onClose, onEdit, onDelete
         </div>
 
         {/* Post-Creation Action Bar & CTAs (Hidden during print) */}
+        {downloadFeedback && (
+          <div className={`no-print px-6 py-2 text-xs font-bold flex items-center space-x-2 border-t ${
+            downloadFeedback.type === 'error'
+              ? 'bg-rose-50 text-rose-800 border-rose-200'
+              : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+          }`}>
+            {downloadFeedback.type === 'error' ? <AlertCircle className="w-4 h-4 text-rose-600" /> : <CheckCircle2 className="w-4 h-4 text-emerald-600" />}
+            <span>{downloadFeedback.text}</span>
+          </div>
+        )}
         <div className="no-print bg-white px-4 sm:px-6 py-3 border-t border-slate-300 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center space-x-2 text-xs">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
@@ -539,7 +544,7 @@ export default function QuotationPdfModal({ quotation, onClose, onEdit, onDelete
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {onNewQuotation && (
+            {!showOnlyWhatsapp && onNewQuotation && (
               <button
                 type="button"
                 onClick={onNewQuotation}
@@ -556,14 +561,14 @@ export default function QuotationPdfModal({ quotation, onClose, onEdit, onDelete
                 type="button"
                 onClick={onShareWhatsApp}
                 className="flex items-center space-x-1.5 px-4 py-1.5 rounded-xl bg-[#25D366] hover:bg-[#20ba59] text-white font-bold text-xs shadow-xs transition-all active:scale-95 cursor-pointer"
-                title="Share via WhatsApp with PDF Document"
+                title="Share to WhatsApp with PDF Document"
               >
                 <MessageSquare className="w-3.5 h-3.5 text-white" />
-                <span>Share WhatsApp</span>
+                <span>Share to WhatsApp</span>
               </button>
             )}
 
-            {onGoToQuotes && (
+            {!showOnlyWhatsapp && onGoToQuotes && (
               <button
                 type="button"
                 onClick={onGoToQuotes}

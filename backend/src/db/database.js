@@ -272,37 +272,280 @@ function initDb() {
     );
     CREATE INDEX IF NOT EXISTS idx_supplier_bills_due ON supplier_bills(due_date);
     CREATE INDEX IF NOT EXISTS idx_supplier_bills_supplier ON supplier_bills(supplier_name);
+
+    -- Separate PDF Conversion History (Optech & Smart Parser conversions must NOT pollute Quote History)
+    CREATE TABLE IF NOT EXISTS pdf_conversions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      source_type TEXT NOT NULL DEFAULT 'optech_pdf',
+      source_filename TEXT,
+      source_hash TEXT,
+      optech_quote_no TEXT,
+      optech_date TEXT,
+      quotation_number TEXT,
+      customer_name TEXT,
+      customer_phone TEXT,
+      customer_address TEXT,
+      customer_gstin TEXT,
+      terms_mode TEXT DEFAULT 'Cash',
+      validity_days INTEGER DEFAULT 7,
+      valid_until TEXT,
+      items_json TEXT NOT NULL,
+      item_count INTEGER NOT NULL DEFAULT 0,
+      subtotal REAL DEFAULT 0,
+      gst_amount REAL DEFAULT 0,
+      total_amount REAL DEFAULT 0,
+      is_tax_inclusive INTEGER DEFAULT 1,
+      action_taken TEXT DEFAULT 'convert',
+      origin_screen TEXT DEFAULT 'optech_modal',
+      paper_format TEXT DEFAULT 'A4',
+      download_count INTEGER DEFAULT 0,
+      whatsapp_sent INTEGER DEFAULT 0,
+      last_downloaded_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_pdf_conversions_user_created ON pdf_conversions(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_pdf_conversions_hash ON pdf_conversions(source_hash);
+
+    -- Security Guard: Login History
+    CREATE TABLE IF NOT EXISTS login_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      email_attempted TEXT,
+      status TEXT NOT NULL DEFAULT 'success',
+      failure_reason TEXT,
+      session_token TEXT,
+      ip_address TEXT,
+      approx_location TEXT,
+      browser TEXT,
+      os TEXT,
+      device_type TEXT,
+      user_agent TEXT,
+      is_suspicious INTEGER DEFAULT 0,
+      suspicious_reason TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_login_history_user_created ON login_history(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_login_history_ip ON login_history(ip_address);
+
+    -- Security Guard: Suspicious Login & Security Alerts
+    CREATE TABLE IF NOT EXISTS security_alerts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+      alert_type TEXT NOT NULL,
+      severity TEXT NOT NULL DEFAULT 'warning',
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      metadata_json TEXT,
+      email_status TEXT DEFAULT 'not_configured',
+      is_read INTEGER DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_security_alerts_user_read ON security_alerts(user_id, is_read, created_at DESC);
+
+    -- Security Guard: Failed Login Rate Limiting & Lockout
+    CREATE TABLE IF NOT EXISTS failed_login_attempts (
+      attempt_key TEXT PRIMARY KEY,
+      attempt_count INTEGER NOT NULL DEFAULT 0,
+      first_attempt_at TEXT NOT NULL DEFAULT (datetime('now')),
+      last_attempt_at TEXT NOT NULL DEFAULT (datetime('now')),
+      locked_until TEXT
+    );
+
+    -- Central API Management: Integrations Registry (Secrets encrypted via AES-256-GCM)
+    CREATE TABLE IF NOT EXISTS api_integrations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      provider_key TEXT UNIQUE NOT NULL,
+      display_name TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'messaging',
+      is_enabled INTEGER NOT NULL DEFAULT 0,
+      config_json TEXT NOT NULL DEFAULT '{}',
+      secrets_enc TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'unconfigured',
+      last_checked_at TEXT,
+      last_latency_ms INTEGER,
+      last_error TEXT,
+      updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    -- Central API Management: Redacted API Execution & Webhook Logs
+    CREATE TABLE IF NOT EXISTS api_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      provider_key TEXT NOT NULL,
+      operation TEXT NOT NULL,
+      http_status INTEGER,
+      latency_ms INTEGER,
+      success INTEGER NOT NULL DEFAULT 1,
+      error_message TEXT,
+      request_summary TEXT,
+      response_summary TEXT,
+      triggered_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_api_logs_provider_created ON api_logs(provider_key, created_at DESC);
+
+    -- WhatsApp Cloud API Delivery & Webhook Status Tracking
+    CREATE TABLE IF NOT EXISTS whatsapp_delivery_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      quotation_id INTEGER REFERENCES quotations(id) ON DELETE SET NULL,
+      conversion_id INTEGER REFERENCES pdf_conversions(id) ON DELETE SET NULL,
+      recipient_phone TEXT NOT NULL,
+      recipient_name TEXT,
+      message_type TEXT NOT NULL DEFAULT 'document',
+      wamid TEXT UNIQUE,
+      media_id TEXT,
+      status TEXT NOT NULL DEFAULT 'queued',
+      error_code TEXT,
+      error_message TEXT,
+      payload_summary TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_wa_delivery_user ON whatsapp_delivery_logs(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_wa_delivery_wamid ON whatsapp_delivery_logs(wamid);
   `);
 
-  try {
-    db.exec("ALTER TABLE quotation_items ADD COLUMN details TEXT DEFAULT ''");
-  } catch (e) {}
-  try { db.exec("ALTER TABLE quotations ADD COLUMN customer_gstin TEXT"); } catch (e) {}
-  try { db.exec("ALTER TABLE quotations ADD COLUMN reference_no TEXT"); } catch (e) {}
-  try { db.exec("ALTER TABLE quotations ADD COLUMN payment_terms TEXT"); } catch (e) {}
-  try { db.exec("ALTER TABLE quotations ADD COLUMN rounded_off REAL DEFAULT 0"); } catch (e) {}
-  try { db.exec("ALTER TABLE quotations ADD COLUMN is_tax_inclusive INTEGER DEFAULT 1"); } catch (e) {}
-  try { db.exec("ALTER TABLE quotation_items ADD COLUMN tax_percent REAL DEFAULT 18"); } catch (e) {}
-  try { db.exec("ALTER TABLE customers ADD COLUMN gstin TEXT"); } catch (e) {}
+  function addColumnIfMissing(table, col, colDef) {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+    if (!cols.includes(col)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${colDef}`);
+    }
+  }
+
+  // Legacy safe ALTERs
+  addColumnIfMissing('quotation_items', 'details', "TEXT DEFAULT ''");
+  addColumnIfMissing('quotations', 'customer_gstin', 'TEXT');
+  addColumnIfMissing('quotations', 'reference_no', 'TEXT');
+  addColumnIfMissing('quotations', 'payment_terms', 'TEXT');
+  addColumnIfMissing('quotations', 'rounded_off', 'REAL DEFAULT 0');
+  addColumnIfMissing('quotations', 'is_tax_inclusive', 'INTEGER DEFAULT 1');
+  addColumnIfMissing('quotation_items', 'tax_percent', 'REAL DEFAULT 18');
+  addColumnIfMissing('customers', 'gstin', 'TEXT');
+
+  // Profile & User Ownership Columns
+  addColumnIfMissing('users', 'phone', 'TEXT');
+  addColumnIfMissing('users', 'division', "TEXT DEFAULT 'Paint Division'");
+  addColumnIfMissing('users', 'designation', "TEXT DEFAULT 'Administrator'");
+  addColumnIfMissing('quotations', 'user_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
+  addColumnIfMissing('customers', 'user_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
+  addColumnIfMissing('whatsapp_messages', 'user_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
+
+  // Session Metadata & Revocation Columns
+  addColumnIfMissing('user_sessions', 'ip_address', 'TEXT');
+  addColumnIfMissing('user_sessions', 'approx_location', 'TEXT');
+  addColumnIfMissing('user_sessions', 'browser', 'TEXT');
+  addColumnIfMissing('user_sessions', 'os', 'TEXT');
+  addColumnIfMissing('user_sessions', 'device_type', 'TEXT');
+  addColumnIfMissing('user_sessions', 'user_agent', 'TEXT');
+  addColumnIfMissing('user_sessions', 'last_active_at', 'TEXT');
+  addColumnIfMissing('user_sessions', 'revoked_at', 'TEXT');
+  addColumnIfMissing('user_sessions', 'revoked_reason', 'TEXT');
+
+  // Performance Indexes
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_products_item_name ON products(item_name);
+    CREATE INDEX IF NOT EXISTS idx_quotations_user_created ON quotations(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_quotations_status ON quotations(status);
+    CREATE INDEX IF NOT EXISTS idx_quotation_items_quote_id ON quotation_items(quotation_id);
+    CREATE INDEX IF NOT EXISTS idx_customers_user_name ON customers(user_id, name);
+    CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions(user_id);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_user_ts ON audit_logs(user_id, timestamp DESC);
+  `);
+
   try { db.exec("UPDATE settings SET value = 'IDIB000P155' WHERE key = 'bank_ifsc' AND value = 'IDIB000P034'"); } catch (e) {}
 
   seedInitialData();
+
+  // Backfill legacy ownerless quotations/customers to matching user or primary admin once seeded
+  try {
+    const primaryAdmin = db.prepare("SELECT id FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1").get();
+    if (primaryAdmin) {
+      db.prepare(`
+        UPDATE quotations
+        SET user_id = COALESCE((SELECT id FROM users WHERE LOWER(name) = LOWER(quotations.created_by) LIMIT 1), ?)
+        WHERE user_id IS NULL
+      `).run(primaryAdmin.id);
+      db.prepare('UPDATE customers SET user_id = ? WHERE user_id IS NULL').run(primaryAdmin.id);
+    }
+  } catch (e) {
+    console.warn('[DB] Owner backfill warning:', e.message);
+  }
 }
 
 function seedInitialData() {
-  // 1. Seed Master User: Username 'Sash' / Password 'UDH@22499'
-  const existingSash = db.prepare('SELECT id FROM users WHERE LOWER(name) = ? OR LOWER(email) = ? OR LOWER(name) = ?').get('sash', 'sash@udhayam.com', 'kids');
-  if (!existingSash) {
-    db.prepare('DELETE FROM users').run(); // Clean old users
+  // 1. Seed initial Master Admin ONLY when no users exist (NEVER overwrite user profile edits on boot!)
+  const userCount = db.prepare('SELECT COUNT(*) as count FROM users').get().count;
+  if (userCount === 0) {
     const insertUser = db.prepare(`
-      INSERT INTO users (name, email, password_hash, role)
-      VALUES (?, ?, ?, ?)
+      INSERT INTO users (name, email, password_hash, role, division, designation)
+      VALUES (?, ?, ?, ?, ?, ?)
     `);
-    insertUser.run('Sash', 'sash@udhayam.com', hashPassword('UDH@22499'), 'admin');
-  } else {
-    // Ensure credentials match Sash and password UDH@22499
-    db.prepare('UPDATE users SET name = ?, email = ?, password_hash = ? WHERE id = ?')
-      .run('Sash', 'sash@udhayam.com', hashPassword('UDH@22499'), existingSash.id);
+    insertUser.run('Sash', 'sash@udhayam.com', hashPassword('UDH@22499'), 'admin', 'Paint Division', 'Proprietor / Admin');
+  }
+
+  // Seed default Central API Integration registry rows if absent
+  const defaultIntegrations = [
+    {
+      provider_key: 'whatsapp_cloud',
+      display_name: 'Meta WhatsApp Business Cloud API',
+      category: 'messaging',
+      config_json: JSON.stringify({
+        api_version: 'v21.0',
+        app_id: process.env.META_APP_ID || '',
+        phone_number_id: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
+        business_account_id: process.env.WHATSAPP_BUSINESS_ACCOUNT_ID || '',
+        template_name: process.env.WHATSAPP_TEMPLATE_NAME || 'quotation_document_alert',
+        template_language: process.env.WHATSAPP_TEMPLATE_LANGUAGE || 'en'
+      })
+    },
+    {
+      provider_key: 'cloudflare_turnstile',
+      display_name: 'Cloudflare Turnstile Bot Protection',
+      category: 'security',
+      config_json: JSON.stringify({
+        site_key: process.env.TURNSTILE_SITE_KEY || ''
+      })
+    },
+    {
+      provider_key: 'smtp_email',
+      display_name: 'Security Email Alerts (SMTP / Webhook)',
+      category: 'notifications',
+      config_json: JSON.stringify({
+        webhook_url: process.env.SECURITY_ALERT_WEBHOOK_URL || '',
+        from_email: process.env.ALERT_FROM_EMAIL || ''
+      })
+    },
+    {
+      provider_key: 'n8n_webhook',
+      display_name: 'n8n Automation Webhook',
+      category: 'automation',
+      config_json: JSON.stringify({
+        webhook_url: process.env.N8N_WEBHOOK_URL || ''
+      })
+    }
+  ];
+  const insertIntegration = db.prepare(`
+    INSERT OR IGNORE INTO api_integrations (provider_key, display_name, category, is_enabled, config_json, status)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  for (const item of defaultIntegrations) {
+    const hasEnvConfig = item.provider_key === 'whatsapp_cloud'
+      ? Boolean(process.env.WHATSAPP_ACCESS_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID)
+      : item.provider_key === 'cloudflare_turnstile'
+        ? Boolean(process.env.TURNSTILE_SITE_KEY && process.env.TURNSTILE_SECRET_KEY)
+        : false;
+    insertIntegration.run(
+      item.provider_key,
+      item.display_name,
+      item.category,
+      hasEnvConfig ? 1 : 0,
+      item.config_json,
+      hasEnvConfig ? 'connected' : 'unconfigured'
+    );
   }
 
   // 2. Seed Settings
@@ -341,22 +584,27 @@ function seedInitialData() {
     }
   }
 
-  // 3. Seed Customers
-  const customerCount = db.prepare('SELECT COUNT(*) as count FROM customers').get().count;
-  if (customerCount === 0) {
-    const insertCustomer = db.prepare(`
-      INSERT INTO customers (name, phone, email, address)
-      VALUES (?, ?, ?, ?)
-    `);
-    insertCustomer.run('Karthik Builders', '+91 98427 11223', 'karthik.builders@gmail.com', 'Site 44, Perundurai SIPCOT Road, Erode');
-    insertCustomer.run('Murali Decorators & Painters', '+91 94432 55667', 'murali.paints@yahoo.com', '12 Nehru Street, Perundurai');
-    insertCustomer.run('Sri Ramakrishna Engineering Works', '+91 97880 33445', 'sre.works@gmail.com', 'Kavundapadi Road, Erode');
-  }
+  const skipAutoSeedRow = db.prepare("SELECT value FROM settings WHERE key = 'skip_auto_seed'").get();
+  const skipAutoSeed = skipAutoSeedRow?.value === '1';
 
-  // 4. Seed Products if empty from official rates file
-  const productCount = db.prepare('SELECT COUNT(*) as count FROM products').get().count;
-  if (productCount === 0) {
-    seedProductsFromOfficialFile();
+  // 3. Seed Customers (only on pristine non-cleared setup)
+  if (!skipAutoSeed) {
+    const customerCount = db.prepare('SELECT COUNT(*) as count FROM customers').get().count;
+    if (customerCount === 0) {
+      const insertCustomer = db.prepare(`
+        INSERT INTO customers (name, phone, email, address)
+        VALUES (?, ?, ?, ?)
+      `);
+      insertCustomer.run('Karthik Builders', '+91 98427 11223', 'karthik.builders@gmail.com', 'Site 44, Perundurai SIPCOT Road, Erode');
+      insertCustomer.run('Murali Decorators & Painters', '+91 94432 55667', 'murali.paints@yahoo.com', '12 Nehru Street, Perundurai');
+      insertCustomer.run('Sri Ramakrishna Engineering Works', '+91 97880 33445', 'sre.works@gmail.com', 'Kavundapadi Road, Erode');
+    }
+
+    // 4. Seed Products if empty from official rates file
+    const productCount = db.prepare('SELECT COUNT(*) as count FROM products').get().count;
+    if (productCount === 0) {
+      seedProductsFromOfficialFile();
+    }
   }
 }
 

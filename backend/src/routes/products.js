@@ -1,8 +1,10 @@
 const express = require('express');
 const router = express.Router();
 const { db } = require('../db/database');
-const { sanitizeProducts, sanitizeProduct } = require('../middleware/auth');
+const { requireAuth, sanitizeProducts, sanitizeProduct } = require('../middleware/auth');
 const { searchProductsSmart, invalidateProductCache } = require('../services/productSearchService');
+
+router.use(requireAuth);
 
 // GET /api/products/counts
 router.get('/counts', (req, res) => {
@@ -32,7 +34,7 @@ router.get('/', (req, res) => {
       isAdmin
     });
 
-    const sanitized = sanitizeProducts(searchRes.products, isAdmin);
+    const sanitized = sanitizeProducts(searchRes.products, req.user);
     const limitVal = isAll ? (searchRes.total || 1) : (parsedLimit || 50);
     return res.json({
       products: sanitized,
@@ -73,7 +75,7 @@ router.get('/', (req, res) => {
   }
 
   const products = db.prepare(sql).all(...params);
-  const sanitized = sanitizeProducts(products, isAdmin);
+  const sanitized = sanitizeProducts(products, req.user);
 
   const limitVal = isAll ? (total || 1) : (parseInt(limit, 10) || 50);
   res.json({
@@ -215,6 +217,33 @@ router.post('/feedback', (req, res) => {
     success: true,
     message: 'Training signal recorded and product alias updated.'
   });
+});
+
+// DELETE /api/products/reset - Clear entire Price List (Admin only, prevents auto-reseed)
+router.delete('/reset', (req, res) => {
+  if (req.user.role !== 'admin') {
+    return res.status(403).json({ error: 'Admin privileges required to clear price list' });
+  }
+  const { confirm } = req.body || {};
+  if (confirm !== 'RESET_ALL_PRODUCTS' && confirm !== true) {
+    return res.status(400).json({ error: 'Explicit confirmation required to clear price list' });
+  }
+
+  let deletedCount = 0;
+  const tx = db.transaction(() => {
+    db.prepare('DELETE FROM product_aliases').run();
+    db.prepare('DELETE FROM search_feedback').run();
+    deletedCount = db.prepare('DELETE FROM products').run().changes;
+    db.prepare('DELETE FROM import_history').run();
+    db.prepare(`
+      INSERT INTO settings (key, value, updated_at)
+      VALUES ('skip_auto_seed', '1', datetime('now'))
+      ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')
+    `).run();
+  });
+  tx();
+  invalidateProductCache();
+  res.json({ success: true, deletedCount, message: `Cleared ${deletedCount} price list items` });
 });
 
 // DELETE /api/products/:id - Delete product

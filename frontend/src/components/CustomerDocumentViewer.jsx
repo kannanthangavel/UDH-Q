@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Download, Printer, FileText, Phone, CheckCircle2, ShieldCheck } from 'lucide-react';
-import { getApiUrl, getUploadUrl } from '../api/client';
+import { Download, Printer, FileText, Phone, CheckCircle2, ShieldCheck, AlertCircle } from 'lucide-react';
+import { getUploadUrl, downloadPdfFromApi } from '../api/client';
 
 export default function CustomerDocumentViewer() {
   const [docType, setDocType] = useState('quote'); // 'quote' | 'receipt'
@@ -26,37 +26,29 @@ export default function CustomerDocumentViewer() {
   }, []);
 
   const downloadEndpoint = docType === 'receipt'
-    ? `/receipts/${identifier}/pdf?download=true`
-    : `/quotations/${identifier}/pdf?download=true`;
+    ? `/download/receipt/${identifier}?download=true`
+    : `/download/quote/${identifier}?download=true`;
 
   const previewEndpoint = docType === 'receipt'
-    ? `/receipts/${identifier}/pdf`
-    : `/quotations/${identifier}/pdf`;
+    ? `/download/receipt/${identifier}`
+    : `/download/quote/${identifier}`;
 
-  const directDownloadUrl = getApiUrl(downloadEndpoint);
-  const pdfPreviewUrl = getApiUrl(previewEndpoint);
+  const directDownloadUrl = downloadEndpoint;
+  const pdfPreviewUrl = previewEndpoint;
 
   const [isDownloading, setIsDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState('');
 
   async function handleDownloadPdf() {
-    if (isDownloading) return;
+    if (isDownloading || !identifier) return;
     setIsDownloading(true);
+    setDownloadError('');
     const targetFilename = `${docType === 'receipt' ? 'Payment_Receipt' : 'Quotation'}_${identifier}.pdf`;
     try {
-      const response = await fetch(directDownloadUrl);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const blob = await response.blob();
-      const objectUrl = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = objectUrl;
-      link.download = targetFilename;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => window.URL.revokeObjectURL(objectUrl), 1500);
+      await downloadPdfFromApi(directDownloadUrl, targetFilename);
     } catch (e) {
-      console.warn('Direct download fallback:', e);
-      window.open(directDownloadUrl, '_blank');
+      console.warn('Direct download failed:', e);
+      setDownloadError(e.message || 'Unable to download PDF right now.');
     } finally {
       setIsDownloading(false);
     }

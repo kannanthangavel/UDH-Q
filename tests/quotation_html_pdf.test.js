@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const app = require('../backend/src/app');
 const { db } = require('../backend/src/db/database');
+const { generateToken } = require('../backend/src/utils/security');
 const { calculateQuotationFinancials } = require('../backend/src/utils/quotationEngine');
 const { generateQuotationPdf, generateUpiQrDataUrl } = require('../backend/src/services/quotationHtmlPdfService');
 const { extractTextFromPdf } = require('../backend/src/services/optechPdfParser');
@@ -129,23 +130,64 @@ test('Quotation HTML PDF renders 1-item long name, 4-item sample, and 26-item mu
 });
 
 test('GET /api/quotations/:id/pdf?download=true streams valid Puppeteer PDF over HTTP', async () => {
-  const quoteRow = db.prepare('SELECT id, quotation_number FROM quotations ORDER BY id DESC LIMIT 1').get();
-  assert.ok(quoteRow, 'At least one quotation must exist in DB');
+  const userRes = db.prepare(`
+    INSERT INTO users (name, email, password_hash, role)
+    VALUES (?, ?, 'test_hash', 'admin')
+  `).run('PDF Stream QA', `pdf_stream_qa_${Date.now()}@test.local`);
+  const ownerId = userRes.lastInsertRowid;
+
+  const testToken = generateToken();
+  db.prepare('INSERT INTO user_sessions (token, user_id, expires_at) VALUES (?, ?, ?)').run(
+    testToken,
+    ownerId,
+    new Date(Date.now() + 3600000).toISOString()
+  );
 
   const server = http.createServer(app);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
+  let createdId = null;
 
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/quotations/${quoteRow.id}/pdf?download=true`);
+    const createRes = await fetch(`http://127.0.0.1:${port}/api/quotations`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${testToken}`
+      },
+      body: JSON.stringify({
+        customer_name: 'PDF Stream Client',
+        customer_phone: '9842711111',
+        payment_terms: 'Cash',
+        items: [{ item_name: 'ACE EMULSION WHITE 10LT', unit: 'Nos', quantity: 2, sale_rate: 1200 }]
+      })
+    });
+    assert.equal(createRes.status, 200);
+    const created = await createRes.json();
+    createdId = created.id;
+    const quoteNumber = created.quotation_number;
+
+    const unauthRes = await fetch(`http://127.0.0.1:${port}/api/quotations/${createdId}/pdf?download=true`);
+    assert.equal(unauthRes.status, 401, 'Unauthenticated PDF request must be rejected');
+
+    const res = await fetch(`http://127.0.0.1:${port}/api/quotations/${createdId}/pdf?download=true`, {
+      headers: { Authorization: `Bearer ${testToken}` }
+    });
     assert.equal(res.status, 200);
     assert.ok((res.headers.get('content-type') || '').includes('application/pdf'));
     assert.ok((res.headers.get('content-disposition') || '').includes('attachment'));
     const buf = Buffer.from(await res.arrayBuffer());
     assert.equal(buf.subarray(0, 5).toString('ascii'), '%PDF-');
     const txt = await extractTextFromPdf(buf);
-    assert.equal((txt.match(new RegExp(quoteRow.quotation_number, 'g')) || []).length, 1);
+    assert.equal((txt.match(new RegExp(quoteNumber, 'g')) || []).length, 1);
   } finally {
+    if (createdId) {
+      db.prepare('DELETE FROM quotation_items WHERE quotation_id = ?').run(createdId);
+      db.prepare('DELETE FROM quotations WHERE id = ?').run(createdId);
+    }
+    db.prepare('DELETE FROM customers WHERE user_id = ?').run(ownerId);
+    db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(ownerId);
+    db.prepare('DELETE FROM users WHERE id = ?').run(ownerId);
     await new Promise(resolve => server.close(resolve));
   }
 });

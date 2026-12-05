@@ -4,7 +4,7 @@ import {
   FileText, Download, Share2, CheckCircle2, ArrowRight, Loader2, Sparkles,
   Smartphone, Monitor, Send
 } from 'lucide-react';
-import { api, getApiUrl, getAbsoluteApiUrl, getQuickDownloadUrl } from '../api/client';
+import { api, getQuickDownloadUrl, downloadPdfFromApi, fetchBinaryPdfBlob } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { formatToDMY } from '../utils/dateHelper';
 
@@ -71,10 +71,15 @@ export default function WhatsAppShareModal({ quotation, onClose, onShared }) {
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [isSharingNative, setIsSharingNative] = useState(false);
+  const [isSendingCloudApi, setIsSendingCloudApi] = useState(false);
   const [pdfDownloadedNotice, setPdfDownloadedNotice] = useState(false);
-  const [shareSuccessNotice, setShareSuccessNotice] = useState(false);
+  const [shareSuccessNotice, setShareSuccessNotice] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
   const [canShareFiles, setCanShareFiles] = useState(false);
+  const isConversionDoc = Boolean(quotation?.isConversion || quotation?.source_type === 'optech_pdf' || quotation?.whatsappOnly);
+  const pdfApiPath = isConversionDoc
+    ? `/conversions/${quotation.id}/pdf?format=${pdfFormat}&download=true`
+    : `/quotations/${quotation.id}/pdf?format=${pdfFormat}&download=true`;
 
   // Check if device supports native file sharing (Web Share API Level 2)
   useEffect(() => {
@@ -213,14 +218,16 @@ Thank you! UDHAYAM AGENCIES`
     setIsSharingNative(true);
 
     try {
-      // 1. Fetch official PDF document buffer
-      const pdfEndpoint = getApiUrl(`/quotations/${quotation.id}/pdf?format=${pdfFormat}&download=true`);
-      const pdfRes = await fetch(pdfEndpoint);
-      if (!pdfRes.ok) {
-        throw new Error('Unable to retrieve PDF from backend server.');
-      }
-      const pdfBlob = await pdfRes.blob();
+      // 1. Fetch official PDF document buffer securely
+      const { blob: pdfBlob } = await fetchBinaryPdfBlob(pdfApiPath);
       const pdfFile = new File([pdfBlob], targetPdfFilename, { type: 'application/pdf' });
+
+      const recordShared = () => {
+        const task = isConversionDoc
+          ? api.markConversionShared(quotation.id)
+          : api.auditShare(quotation.id, 'whatsapp', isValidPhone ? `+91${cleanDigits}` : 'native-share');
+        task.catch(() => {});
+      };
 
       // 2. Check if device supports Web Share API with files (Android, iOS, macOS/Windows Edge)
       if (typeof navigator !== 'undefined' && navigator.canShare && navigator.canShare({ files: [pdfFile] })) {
@@ -229,8 +236,8 @@ Thank you! UDHAYAM AGENCIES`
           text: nativeFileCaption,
           files: [pdfFile]
         });
-        setShareSuccessNotice(true);
-        api.auditShare(quotation.id, 'whatsapp', isValidPhone ? `+91${cleanDigits}` : 'native-share').catch(() => {});
+        setShareSuccessNotice('Quotation and PDF document shared via WhatsApp!');
+        recordShared();
         if (onShared) onShared();
         return;
       }
@@ -242,8 +249,8 @@ Thank you! UDHAYAM AGENCIES`
           text: message || officialQuotationMessage,
           url: pdfDownloadUrl
         });
-        setShareSuccessNotice(true);
-        api.auditShare(quotation.id, 'whatsapp', isValidPhone ? `+91${cleanDigits}` : 'native-share').catch(() => {});
+        setShareSuccessNotice('Quotation shared via WhatsApp!');
+        recordShared();
         if (onShared) onShared();
         return;
       }
@@ -260,9 +267,33 @@ Thank you! UDHAYAM AGENCIES`
     }
   }
 
+  async function handleSendDirectCloudApi() {
+    if (isSendingCloudApi) return;
+    if (!isValidPhone) {
+      setErrorMessage('Please enter a valid 10-digit Indian mobile number first.');
+      return;
+    }
+    try {
+      setIsSendingCloudApi(true);
+      setErrorMessage('');
+      setShareSuccessNotice('');
+      const res = await api.sendWhatsAppPdf({
+        ...(isConversionDoc ? { conversionId: quotation.id } : { quotationId: quotation.id }),
+        to: `91${cleanDigits}`,
+        customerName: quotation.customer_name || '',
+        caption: nativeFileCaption
+      });
+      setShareSuccessNotice(res.message || `Sent PDF via WhatsApp Business Cloud API (${res.wamid || 'queued'})`);
+      if (onShared) onShared();
+    } catch (err) {
+      setErrorMessage(err.message || 'WhatsApp Cloud API dispatch failed.');
+    } finally {
+      setIsSendingCloudApi(false);
+    }
+  }
+
   /**
    * WhatsApp Web / App Direct Chat Handler
-   * Pre-fills exact message with live PDF link and auto-downloads PDF locally
    */
   function handleShareToWhatsApp(channel = 'web') {
     setErrorMessage('');
@@ -288,42 +319,25 @@ Thank you! UDHAYAM AGENCIES`
     // 1. MUST EXECUTE SYNCHRONOUSLY FIRST to guarantee browser popup blocker will not block it
     window.open(targetUrl, '_blank', 'noopener,noreferrer');
 
-    // 2. Trigger instant PDF download without delaying or blocking window.open
-    try {
-      const downloadLink = document.createElement('a');
-      downloadLink.href = getApiUrl(`/quotations/${quotation.id}/pdf?format=${pdfFormat}&download=true`);
-      downloadLink.download = `${quotation.quotation_number}.pdf`;
-      document.body.appendChild(downloadLink);
-      downloadLink.click();
-      downloadLink.remove();
-      setPdfDownloadedNotice(true);
-    } catch (e) {
-      console.warn('PDF auto-download notice:', e);
-    }
+    // 2. Reliable authenticated blob download (never opens broken raw /api URL)
+    downloadPdfFromApi(pdfApiPath, targetPdfFilename)
+      .then(() => setPdfDownloadedNotice(true))
+      .catch((e) => console.warn('PDF auto-download notice:', e));
 
     // 3. Asynchronously audit share event
-    api.auditShare(quotation.id, 'whatsapp', `+${recipient}`).catch(e => console.warn(e));
+    const shareTask = isConversionDoc
+      ? api.markConversionShared(quotation.id)
+      : api.auditShare(quotation.id, 'whatsapp', `+${recipient}`);
+    shareTask.catch(e => console.warn(e));
     if (onShared) onShared();
   }
 
   async function handleDownloadPdfOnly() {
+    if (isDownloadingPdf) return;
     try {
       setIsDownloadingPdf(true);
       setErrorMessage('');
-      const pdfRes = await fetch(getApiUrl(`/quotations/${quotation.id}/pdf?format=${pdfFormat}&download=true`));
-      const contentType = pdfRes.headers.get('content-type') || '';
-      if (!pdfRes.ok || !contentType.includes('application/pdf')) {
-        throw new Error('Failed to fetch quotation PDF. Please verify backend server connection.');
-      }
-      const blob = await pdfRes.blob();
-      const downloadUrl = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = downloadUrl;
-      link.download = targetPdfFilename;
-      document.body.appendChild(link);
-      link.click();
-      window.URL.revokeObjectURL(downloadUrl);
-      link.remove();
+      await downloadPdfFromApi(pdfApiPath, targetPdfFilename);
       setPdfDownloadedNotice(true);
     } catch (err) {
       setErrorMessage('Error downloading PDF: ' + err.message);
@@ -371,7 +385,7 @@ Thank you! UDHAYAM AGENCIES`
           {shareSuccessNotice && (
             <div className="bg-emerald-50 border border-emerald-300 text-emerald-900 px-4 py-3 rounded-xl flex items-center space-x-2 text-xs font-bold animate-in fade-in">
               <CheckCircle2 className="w-5 h-5 text-emerald-600 flex-shrink-0" />
-              <span>Quotation and PDF document successfully shared to WhatsApp!</span>
+              <span>{typeof shareSuccessNotice === 'string' ? shareSuccessNotice : 'Quotation and PDF document successfully shared to WhatsApp!'}</span>
             </div>
           )}
 
@@ -549,7 +563,19 @@ Thank you! UDHAYAM AGENCIES`
             Close
           </button>
 
-          <div className="flex items-center space-x-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Direct WhatsApp Cloud API PDF Dispatch */}
+            <button
+              type="button"
+              disabled={isSendingCloudApi || !isValidPhone}
+              onClick={handleSendDirectCloudApi}
+              title="Send PDF document directly via configured Meta WhatsApp Cloud API"
+              className="flex items-center space-x-1.5 px-3 py-2.5 rounded-xl bg-[#00545C] hover:bg-[#003B40] text-white font-bold text-xs transition-all cursor-pointer active:scale-95 disabled:opacity-50"
+            >
+              {isSendingCloudApi ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-3.5 h-3.5 text-[#7DBA00]" />}
+              <span>{isSendingCloudApi ? 'Sending...' : 'Send via Cloud API'}</span>
+            </button>
+
             {/* Desktop App fallback */}
             <button
               type="button"

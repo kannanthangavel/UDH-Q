@@ -1,9 +1,11 @@
 const express = require('express');
 const router = express.Router();
 const { db, getNextReceiptNumber, logAudit } = require('../db/database');
-const { requireAdmin } = require('../middleware/auth');
+const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { generateReceiptPdf } = require('../services/receiptPdfService');
 const { getReceiptPdfFilename } = require('../utils/filenameHelper');
+
+router.use(requireAuth);
 
 // GET /api/receipts - List receipts with pagination and search
 router.get('/', (req, res) => {

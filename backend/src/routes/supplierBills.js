@@ -1,7 +1,9 @@
 const express = require('express');
 const router = express.Router();
 const { db, logAudit } = require('../db/database');
-const { requireAdmin } = require('../middleware/auth');
+const { requireAuth, requireAdmin } = require('../middleware/auth');
+
+router.use(requireAuth);
 const { 
   ALERT_TARGET_NUMBERS, 
   formatSupplierAlertMessage, 

@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { 
   FileText, PlusCircle, Users, Settings as SettingsIcon, 
   Layers, LayoutDashboard, Menu, X, Sparkles, MessageSquare,
-  ChevronRight, Shield, CheckCircle2, Receipt, Truck
+  ChevronRight, Shield, CheckCircle2, Receipt, Truck, FileOutput, KeyRound
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getUploadUrl } from '../api/client';
@@ -22,10 +22,13 @@ export default function Sidebar({ activePage, setActivePage, onOpenWhatsAppParse
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'create-quotation', label: 'Create Quotation', icon: PlusCircle, isPrimary: true },
     { id: 'quotations', label: 'Quotations', icon: FileText },
+    { id: 'conversions', label: 'PDF Conversions', icon: FileOutput },
     { id: 'receipts', label: 'Customer Receipts', icon: Receipt },
     { id: 'supplier-bills', label: 'Supplier Payments', icon: Truck },
     { id: 'price-list', label: 'Price List & Catalogue', icon: Layers },
     { id: 'customers', label: 'Customers', icon: Users },
+    { id: 'security', label: 'Security Guard', icon: Shield },
+    ...(user?.role === 'admin' ? [{ id: 'api-management', label: 'API Management', icon: KeyRound }] : []),
     { id: 'settings', label: 'Settings & Profile', icon: SettingsIcon },
   ];
 
@@ -147,7 +150,7 @@ export default function Sidebar({ activePage, setActivePage, onOpenWhatsAppParse
                 {user?.name || 'Sash'}
               </p>
               <span className="text-[9px] font-bold text-emerald-300 uppercase bg-[#00545C] px-1.5 py-0.2 rounded">
-                Admin
+                {user?.role === 'admin' ? 'Admin' : 'Staff'}
               </span>
             </div>
             <p className="text-[10px] text-emerald-200/70 truncate mt-0.5">

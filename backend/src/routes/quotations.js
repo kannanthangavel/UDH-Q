@@ -1,9 +1,14 @@
 const express = require('express');
+const fs = require('fs');
+const path = require('path');
 const router = express.Router();
 const { db, getNextQuotationNumber, logAudit } = require('../db/database');
+const { requireAuth } = require('../middleware/auth');
 const { generateQuotationPdf } = require('../services/pdfService');
 const { getQuotationPdfFilename } = require('../utils/filenameHelper');
 const { calculateQuotationFinancials } = require('../utils/quotationEngine');
+
+router.use(requireAuth);
 
 // POST /api/quotations - Create Quotation
 router.post('/', (req, res) => {
@@ -42,28 +47,28 @@ router.post('/', (req, res) => {
     return res.status(400).json({ error: 'At least one product item is required to create a quotation' });
   }
 
-  const userId = req.user?.id || 4;
-  const userEmail = req.user?.email || 'sash@udhayam.com';
-  const userName = req.user?.name || 'Sash';
-  const userRole = req.user?.role || 'admin';
+  const userId = req.user.id;
+  const userEmail = req.user.email;
+  const userName = req.user.name;
+  const userRole = req.user.role;
 
   let finalCustomerId = customer_id;
 
-  // Handle customer persistence / auto-link
+  // Handle customer persistence / auto-link scoped by user_id
   if (!finalCustomerId) {
     let existingCust = null;
     if (cleanPhone) {
-      existingCust = db.prepare('SELECT id FROM customers WHERE phone = ?').get(cleanPhone);
+      existingCust = db.prepare('SELECT id FROM customers WHERE phone = ? AND user_id = ?').get(cleanPhone, userId);
     } else if (customer_gstin) {
-      existingCust = db.prepare('SELECT id FROM customers WHERE gstin = ?').get(customer_gstin.trim());
+      existingCust = db.prepare('SELECT id FROM customers WHERE gstin = ? AND user_id = ?').get(customer_gstin.trim(), userId);
     }
     if (existingCust) {
       finalCustomerId = existingCust.id;
     } else {
       const newCust = db.prepare(`
-        INSERT INTO customers (name, phone, email, address, gstin)
-        VALUES (?, ?, ?, ?, ?)
-      `).run(customer_name.trim(), cleanPhone, customer_email.trim(), customer_address.trim(), (customer_gstin || '').trim());
+        INSERT INTO customers (user_id, name, phone, email, address, gstin)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(userId, customer_name.trim(), cleanPhone, customer_email.trim(), customer_address.trim(), (customer_gstin || '').trim());
       finalCustomerId = newCust.lastInsertRowid;
     }
   }
@@ -170,11 +175,14 @@ router.post('/', (req, res) => {
   const transaction = db.transaction(() => {
     if (quotation_number && quotation_number.trim()) {
       quoteNumber = quotation_number.trim();
-      const existing = db.prepare('SELECT id FROM quotations WHERE quotation_number = ?').get(quoteNumber);
+      const existing = db.prepare('SELECT id, user_id FROM quotations WHERE quotation_number = ?').get(quoteNumber);
       if (existing) {
-        // Strictly preserve exact quotation number by replacing previous version without adding any suffix numbers
-        db.prepare('DELETE FROM quotation_items WHERE quotation_id = ?').run(existing.id);
-        db.prepare('DELETE FROM quotations WHERE id = ?').run(existing.id);
+        if (existing.user_id && existing.user_id !== userId) {
+          quoteNumber = getNextQuotationNumber();
+        } else {
+          db.prepare('DELETE FROM quotation_items WHERE quotation_id = ?').run(existing.id);
+          db.prepare('DELETE FROM quotations WHERE id = ?').run(existing.id);
+        }
       }
     } else {
       quoteNumber = getNextQuotationNumber();
@@ -182,14 +190,15 @@ router.post('/', (req, res) => {
 
     const insertQuote = db.prepare(`
       INSERT INTO quotations (
-        quotation_number, customer_id, customer_name, customer_phone, customer_email, customer_address,
+        user_id, quotation_number, customer_id, customer_name, customer_phone, customer_email, customer_address,
         customer_gstin, reference_no, payment_terms, rounded_off, is_tax_inclusive,
         created_by, quotation_date, validity_date, status, subtotal, discount_percent, discount_amount,
         gst_rate, gst_amount, delivery_charges, grand_total, paper_format, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const result = insertQuote.run(
+      userId,
       quoteNumber,
       finalCustomerId,
       customer_name.trim(),
@@ -269,12 +278,13 @@ router.post('/', (req, res) => {
   });
 });
 
-// GET /api/quotations - List quotations with search & filters
+// GET /api/quotations - List quotations scoped strictly to authenticated user
 router.get('/', (req, res) => {
   const { search, status, page = 1, limit = 20 } = req.query;
+  const userId = req.user.id;
 
-  let sql = 'SELECT * FROM quotations WHERE 1=1';
-  const params = [];
+  let sql = 'SELECT * FROM quotations WHERE user_id = ?';
+  const params = [userId];
 
   if (status && status !== 'all') {
     sql += ' AND status = ?';
@@ -310,9 +320,77 @@ router.get('/', (req, res) => {
   });
 });
 
-// GET /api/quotations/:id - Get single quotation with line items
+// DELETE /api/quotations/reset - Authorized Clear All Quote History (with backup & strict user scope)
+router.delete('/reset', (req, res) => {
+  const { confirm, confirmationText } = req.body || {};
+  const isConfirmed =
+    confirm === 'RESET_ALL_QUOTATIONS' ||
+    (confirm === true && String(confirmationText || '').trim().toUpperCase() === 'DELETE ALL');
+
+  if (!isConfirmed) {
+    return res.status(400).json({
+      error: 'Explicit confirmation required to clear quotation history.'
+    });
+  }
+
+  const userId = req.user.id;
+  const existingQuotes = db.prepare('SELECT * FROM quotations WHERE user_id = ? ORDER BY id ASC').all(userId);
+  const existingItems = db.prepare(`
+    SELECT qi.* FROM quotation_items qi
+    JOIN quotations q ON qi.quotation_id = q.id
+    WHERE q.user_id = ?
+    ORDER BY qi.id ASC
+  `).all(userId);
+
+  let backupFile = null;
+  if (existingQuotes.length > 0) {
+    try {
+      const backupDir = path.join(__dirname, '../../storage/backups');
+      fs.mkdirSync(backupDir, { recursive: true });
+      const ts = new Date().toISOString().replace(/[:.]/g, '-');
+      backupFile = `quotations_reset_user_${userId}_${ts}.json`;
+      fs.writeFileSync(
+        path.join(backupDir, backupFile),
+        JSON.stringify({ exportedAt: new Date().toISOString(), userId, quotations: existingQuotes, items: existingItems }, null, 2)
+      );
+    } catch (backupErr) {
+      console.warn('[RESET BACKUP WARNING]', backupErr.message);
+    }
+  }
+
+  let deletedQuotes = 0;
+  const transaction = db.transaction(() => {
+    db.prepare(`
+      DELETE FROM quotation_items
+      WHERE quotation_id IN (SELECT id FROM quotations WHERE user_id = ?)
+    `).run(userId);
+    const info = db.prepare('DELETE FROM quotations WHERE user_id = ?').run(userId);
+    deletedQuotes = info.changes;
+
+    logAudit(
+      userId,
+      req.user.email,
+      req.user.role,
+      'RESET_QUOTATIONS',
+      'QUOTATION',
+      userId,
+      `Cleared ${deletedQuotes} quotation(s) for user ${req.user.email}${backupFile ? ` (backup: ${backupFile})` : ''}`
+    );
+  });
+
+  transaction();
+
+  res.json({
+    success: true,
+    deletedCount: deletedQuotes,
+    backupFile,
+    message: `Cleared ${deletedQuotes} quotation(s) from your quote history.`
+  });
+});
+
+// GET /api/quotations/:id - Get single user-owned quotation with line items
 router.get('/:id', (req, res) => {
-  const quote = db.prepare('SELECT * FROM quotations WHERE id = ? OR quotation_number = ?').get(req.params.id, req.params.id);
+  const quote = db.prepare('SELECT * FROM quotations WHERE (id = ? OR quotation_number = ?) AND user_id = ?').get(req.params.id, req.params.id, req.user.id);
   if (!quote) {
     return res.status(404).json({ error: 'Quotation not found' });
   }
@@ -321,7 +399,7 @@ router.get('/:id', (req, res) => {
   res.json({ quotation: { ...quote, items } });
 });
 
-// PATCH /api/quotations/:id/status - Update quotation status
+// PATCH /api/quotations/:id/status - Update user-owned quotation status
 router.patch('/:id/status', (req, res) => {
   const { status } = req.body;
   const validStatuses = ['Draft', 'Created', 'Shared', 'Accepted', 'Rejected', 'Expired'];
@@ -329,17 +407,17 @@ router.patch('/:id/status', (req, res) => {
     return res.status(400).json({ error: `Invalid status. Must be one of: ${validStatuses.join(', ')}` });
   }
 
-  const quote = db.prepare('SELECT id, quotation_number FROM quotations WHERE id = ?').get(req.params.id);
+  const quote = db.prepare('SELECT id, quotation_number FROM quotations WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
   if (!quote) {
     return res.status(404).json({ error: 'Quotation not found' });
   }
 
-  db.prepare("UPDATE quotations SET status = ?, updated_at = datetime('now') WHERE id = ?").run(status, quote.id);
+  db.prepare("UPDATE quotations SET status = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?").run(status, quote.id, req.user.id);
 
   logAudit(
-    req.user?.id || 1,
-    req.user?.email || 'admin@udhayam.com',
-    req.user?.role || 'admin',
+    req.user.id,
+    req.user.email,
+    req.user.role,
     'UPDATE_STATUS',
     'QUOTATION',
     quote.id,
@@ -349,9 +427,9 @@ router.patch('/:id/status', (req, res) => {
   res.json({ success: true, status });
 });
 
-// PUT /api/quotations/:id - Edit existing quotation
+// PUT /api/quotations/:id - Edit existing user-owned quotation
 router.put('/:id', (req, res) => {
-  const quote = db.prepare('SELECT * FROM quotations WHERE id = ?').get(req.params.id);
+  const quote = db.prepare('SELECT * FROM quotations WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
   if (!quote) {
     return res.status(404).json({ error: 'Quotation not found' });
   }
@@ -388,26 +466,26 @@ router.put('/:id', (req, res) => {
     return res.status(400).json({ error: 'At least one product item is required to update a quotation' });
   }
 
-  const userId = req.user?.id || 4;
-  const userEmail = req.user?.email || 'sash@udhayam.com';
-  const userName = req.user?.name || 'Sash';
-  const userRole = req.user?.role || 'admin';
+  const userId = req.user.id;
+  const userEmail = req.user.email;
+  const userName = req.user.name;
+  const userRole = req.user.role;
 
   let finalCustomerId = customer_id;
   if (!finalCustomerId) {
     let existingCust = null;
     if (cleanPhone) {
-      existingCust = db.prepare('SELECT id FROM customers WHERE phone = ?').get(cleanPhone);
+      existingCust = db.prepare('SELECT id FROM customers WHERE phone = ? AND user_id = ?').get(cleanPhone, userId);
     } else if (customer_gstin) {
-      existingCust = db.prepare('SELECT id FROM customers WHERE gstin = ?').get(customer_gstin.trim());
+      existingCust = db.prepare('SELECT id FROM customers WHERE gstin = ? AND user_id = ?').get(customer_gstin.trim(), userId);
     }
     if (existingCust) {
       finalCustomerId = existingCust.id;
     } else {
       const newCust = db.prepare(`
-        INSERT INTO customers (name, phone, email, address, gstin)
-        VALUES (?, ?, ?, ?, ?)
-      `).run(customer_name.trim(), cleanPhone, customer_email.trim(), customer_address.trim(), (customer_gstin || '').trim());
+        INSERT INTO customers (user_id, name, phone, email, address, gstin)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(userId, customer_name.trim(), cleanPhone, customer_email.trim(), customer_address.trim(), (customer_gstin || '').trim());
       finalCustomerId = newCust.lastInsertRowid;
     }
   }
@@ -605,21 +683,21 @@ router.put('/:id', (req, res) => {
   });
 });
 
-// DELETE /api/quotations/:id - Delete quotation
+// DELETE /api/quotations/:id - Delete user-owned quotation
 router.delete('/:id', (req, res) => {
-  const quote = db.prepare('SELECT id, quotation_number, customer_name FROM quotations WHERE id = ?').get(req.params.id);
+  const quote = db.prepare('SELECT id, quotation_number, customer_name FROM quotations WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
   if (!quote) {
     return res.status(404).json({ error: 'Quotation not found' });
   }
 
   const transaction = db.transaction(() => {
     db.prepare('DELETE FROM quotation_items WHERE quotation_id = ?').run(quote.id);
-    db.prepare('DELETE FROM quotations WHERE id = ?').run(quote.id);
+    db.prepare('DELETE FROM quotations WHERE id = ? AND user_id = ?').run(quote.id, req.user.id);
 
     logAudit(
-      req.user?.id || 1,
-      req.user?.email || 'admin@udhayam.com',
-      req.user?.role || 'admin',
+      req.user.id,
+      req.user.email,
+      req.user.role,
       'DELETE_QUOTATION',
       'QUOTATION',
       quote.id,
@@ -637,9 +715,9 @@ router.delete('/:id', (req, res) => {
   });
 });
 
-// POST /api/quotations/:id/duplicate - Duplicate quotation
+// POST /api/quotations/:id/duplicate - Duplicate user-owned quotation
 router.post('/:id/duplicate', (req, res) => {
-  const source = db.prepare('SELECT * FROM quotations WHERE id = ?').get(req.params.id);
+  const source = db.prepare('SELECT * FROM quotations WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
   if (!source) {
     return res.status(404).json({ error: 'Source quotation not found' });
   }
@@ -654,18 +732,25 @@ router.post('/:id/duplicate', (req, res) => {
   const transaction = db.transaction(() => {
     const result = db.prepare(`
       INSERT INTO quotations (
-        quotation_number, customer_id, customer_name, customer_phone, customer_email, customer_address,
+        user_id, quotation_number, customer_id, customer_name, customer_phone, customer_email, customer_address,
+        customer_gstin, reference_no, payment_terms, rounded_off, is_tax_inclusive,
         created_by, quotation_date, validity_date, status, subtotal, discount_percent, discount_amount,
         gst_rate, gst_amount, delivery_charges, grand_total, paper_format, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Created', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Created', ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
+      req.user.id,
       newQuoteNumber,
       source.customer_id,
       source.customer_name,
       source.customer_phone,
       source.customer_email,
       source.customer_address,
-      req.user?.name || 'Administrator',
+      source.customer_gstin || '',
+      source.reference_no || '',
+      source.payment_terms || 'Cash',
+      source.rounded_off || 0,
+      source.is_tax_inclusive !== undefined ? source.is_tax_inclusive : 1,
+      req.user.name,
       todayStr,
       validUntilStr,
       source.subtotal,
@@ -683,8 +768,8 @@ router.post('/:id/duplicate', (req, res) => {
 
     const insertItem = db.prepare(`
       INSERT INTO quotation_items (
-        quotation_id, product_id, item_name, hsn_sac, unit, quantity, sale_rate, line_total, is_price_overridden, original_sale_rate
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        quotation_id, product_id, item_name, details, hsn_sac, unit, quantity, sale_rate, tax_percent, line_total, is_price_overridden, original_sale_rate
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     for (const it of sourceItems) {
@@ -692,10 +777,12 @@ router.post('/:id/duplicate', (req, res) => {
         newQuoteId,
         it.product_id,
         it.item_name,
+        it.details || '',
         it.hsn_sac,
         it.unit,
         it.quantity,
         it.sale_rate,
+        it.tax_percent || source.gst_rate || 18,
         it.line_total,
         it.is_price_overridden,
         it.original_sale_rate
@@ -703,9 +790,9 @@ router.post('/:id/duplicate', (req, res) => {
     }
 
     logAudit(
-      req.user?.id || 1,
-      req.user?.email || 'admin@udhayam.com',
-      req.user?.role || 'admin',
+      req.user.id,
+      req.user.email,
+      req.user.role,
       'DUPLICATE_QUOTATION',
       'QUOTATION',
       newQuoteId,
@@ -723,10 +810,10 @@ router.post('/:id/duplicate', (req, res) => {
   });
 });
 
-// GET /api/quotations/:id/pdf - Render HTML+CSS quotation PDF via Puppeteer
+// GET /api/quotations/:id/pdf - Render HTML+CSS quotation PDF via Puppeteer (User-scoped)
 router.get('/:id/pdf', async (req, res) => {
   try {
-    const quote = db.prepare('SELECT * FROM quotations WHERE id = ? OR quotation_number = ?').get(req.params.id, req.params.id);
+    const quote = db.prepare('SELECT * FROM quotations WHERE (id = ? OR quotation_number = ?) AND user_id = ?').get(req.params.id, req.params.id, req.user.id);
     if (!quote) {
       return res.status(404).json({ error: 'Quotation not found' });
     }
@@ -734,7 +821,6 @@ router.get('/:id/pdf', async (req, res) => {
     const items = db.prepare('SELECT * FROM quotation_items WHERE quotation_id = ? ORDER BY id ASC').all(quote.id);
     const quotationData = { ...quote, items };
 
-    // Allow format override from query param if provided (e.g., ?format=a5)
     if (req.query.format) {
       quotationData.paper_format = req.query.format.toUpperCase() === 'A5' ? 'A5' : 'A4';
     }
@@ -747,7 +833,9 @@ router.get('/:id/pdf', async (req, res) => {
     const disposition = req.query.download === 'true' ? 'attachment' : 'inline';
 
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `${disposition}; filename="${filename}"`);
+    res.setHeader('Content-Disposition', `${disposition}; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
 
     await generateQuotationPdf(quotationData, settings, res);
   } catch (err) {
@@ -760,21 +848,20 @@ router.get('/:id/pdf', async (req, res) => {
 
 // POST /api/quotations/:id/audit-share - Record WhatsApp or Email sharing
 router.post('/:id/audit-share', (req, res) => {
-  const { channel, recipient } = req.body; // channel: 'whatsapp' | 'email'
-  const quote = db.prepare('SELECT id, quotation_number, status FROM quotations WHERE id = ?').get(req.params.id);
+  const { channel, recipient } = req.body;
+  const quote = db.prepare('SELECT id, quotation_number, status FROM quotations WHERE id = ? AND user_id = ?').get(req.params.id, req.user.id);
   if (!quote) {
     return res.status(404).json({ error: 'Quotation not found' });
   }
 
-  // Update status to 'Shared' if it was 'Created' or 'Draft'
   if (quote.status === 'Created' || quote.status === 'Draft') {
-    db.prepare("UPDATE quotations SET status = 'Shared', updated_at = datetime('now') WHERE id = ?").run(quote.id);
+    db.prepare("UPDATE quotations SET status = 'Shared', updated_at = datetime('now') WHERE id = ? AND user_id = ?").run(quote.id, req.user.id);
   }
 
   logAudit(
-    req.user?.id || 1,
-    req.user?.email || 'admin@udhayam.com',
-    req.user?.role || 'admin',
+    req.user.id,
+    req.user.email,
+    req.user.role,
     `SHARE_${(channel || 'WHATSAPP').toUpperCase()}`,
     'QUOTATION',
     quote.id,
@@ -817,7 +904,13 @@ router.post('/upload-optech-pdf', (req, res, next) => {
       return res.status(400).json({ error: 'Please upload an Optech Quotation PDF file.' });
     }
 
+    const t0 = Date.now();
+    const requestId = `optech-${t0.toString(36)}`;
     const parsedData = await processOptechPdf(req.file.buffer);
+    const totalMs = Date.now() - t0;
+    if (process.env.NODE_ENV !== 'test') {
+      console.log(`[PERF][${requestId}] upload-optech-pdf totalMs=${totalMs} items=${parsedData.items?.length || 0}`);
+    }
 
     logAudit(
       req.user?.id || 1,

@@ -19,7 +19,8 @@ import { toYMDString } from '../utils/dateHelper';
 const COMMON_UNITS = ['Nos', 'Ltr', 'Kg', 'Box', 'Bag', 'Can', 'Set', 'Drum', 'Roll', 'Meter', 'Pkt', 'Tin'];
 
 export default function CreateQuotation({ setActivePage, initialCustomer, importData, onClearImportData, editingQuote, onCancelEdit }) {
-  const { settings } = useAuth();
+  const { user, settings } = useAuth();
+  const draftStorageKey = user?.id ? `udqm_quotation_draft_${user.id}` : null;
 
   // Optech Software PDF Converter Modal
   const [showOptechModal, setShowOptechModal] = useState(false);
@@ -146,11 +147,11 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
     }
   }, [importData]);
 
-  // Autosave Draft Recovery (only when starting fresh)
+  // Autosave Draft Recovery (only when starting fresh, strictly user-scoped)
   useEffect(() => {
-    if (!editingQuote && !initialCustomer && !importData) {
+    if (!editingQuote && !initialCustomer && !importData && draftStorageKey) {
       try {
-        const savedDraft = localStorage.getItem('udqm_quotation_draft');
+        const savedDraft = localStorage.getItem(draftStorageKey);
         if (savedDraft) {
           const draft = JSON.parse(savedDraft);
           if (Array.isArray(draft.items) && draft.items.length > 0) {
@@ -170,11 +171,11 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
         console.warn('Draft restore error:', e);
       }
     }
-  }, []);
+  }, [draftStorageKey]);
 
   // Autosave Draft Persist
   useEffect(() => {
-    if (!editingQuote) {
+    if (!editingQuote && draftStorageKey) {
       if (items.length > 0 || customerName.trim()) {
         const draft = {
           items,
@@ -191,12 +192,12 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
           discountMode,
           deliveryCharges
         };
-        localStorage.setItem('udqm_quotation_draft', JSON.stringify(draft));
+        localStorage.setItem(draftStorageKey, JSON.stringify(draft));
       } else {
-        localStorage.removeItem('udqm_quotation_draft');
+        localStorage.removeItem(draftStorageKey);
       }
     }
-  }, [items, customerName, customerPhone, customerAddress, customerGstin, paymentTerms, validityDate, paperFormat, notes, discountPercent, discountAmountManual, discountMode, deliveryCharges, editingQuote]);
+  }, [draftStorageKey, items, customerName, customerPhone, customerAddress, customerGstin, paymentTerms, validityDate, paperFormat, notes, discountPercent, discountAmountManual, discountMode, deliveryCharges, editingQuote]);
 
   // Unsaved Changes Protection on Browser Close / Refresh
   useEffect(() => {
@@ -668,7 +669,10 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
   }
 
   function resetAllStudioFields() {
-    try { localStorage.removeItem('udqm_quotation_draft'); } catch(e) {}
+    try {
+      if (draftStorageKey) localStorage.removeItem(draftStorageKey);
+      localStorage.removeItem('udqm_quotation_draft');
+    } catch(e) {}
     setCustomerName('');
     setCustomerPhone('');
     setCustomerEmail('');
@@ -767,7 +771,10 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
       }
 
       if (res.success) {
-        try { localStorage.removeItem('udqm_quotation_draft'); } catch(e) {}
+        try {
+          if (draftStorageKey) localStorage.removeItem(draftStorageKey);
+          localStorage.removeItem('udqm_quotation_draft');
+        } catch(e) {}
         const fullQuoteRes = await api.getQuotation(res.id);
         setCreatedQuotation(fullQuoteRes.quotation);
         setShowPdfModal(true);
@@ -1013,9 +1020,22 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
                 type="text"
                 value={customerSearch}
                 onChange={(e) => setCustomerSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setCustomerSearch('');
+                }}
                 placeholder="Search registered customers by name or mobile number..."
-                className="w-full pl-8 pr-4 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#00545C]"
+                className="w-full pl-8 pr-8 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#00545C]"
               />
+              {customerSearch && (
+                <button
+                  type="button"
+                  onClick={() => setCustomerSearch('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  title="Close search results"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
             {selectedCustomerId && (
               <span className="text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-1 rounded-lg">
@@ -1025,28 +1045,34 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
           </div>
 
           {customerSearch.trim() && (
-            <div className="absolute left-0 right-0 top-9 z-30 bg-white border border-slate-200 rounded-xl shadow-xl max-h-48 overflow-y-auto divide-y divide-slate-100">
-              {existingCustomers
-                .filter(c => 
-                  c.name.toLowerCase().includes(customerSearch.toLowerCase()) || 
-                  c.phone.includes(customerSearch)
-                )
-                .map(cust => (
-                  <div
-                    key={cust.id}
-                    onClick={() => handleSelectExistingCustomer(cust)}
-                    className="p-2.5 text-xs hover:bg-slate-50 cursor-pointer flex items-center justify-between"
-                  >
-                    <div>
-                      <span className="font-bold text-slate-900">{cust.name}</span>
-                      <span className="text-slate-500 ml-2">({cust.phone})</span>
+            <>
+              <div
+                className="fixed inset-0 z-20"
+                onClick={() => setCustomerSearch('')}
+              />
+              <div className="absolute left-0 right-0 top-9 z-30 bg-white border border-slate-200 rounded-xl shadow-xl max-h-48 overflow-y-auto divide-y divide-slate-100">
+                {existingCustomers
+                  .filter(c => 
+                    c.name.toLowerCase().includes(customerSearch.toLowerCase()) || 
+                    c.phone.includes(customerSearch)
+                  )
+                  .map(cust => (
+                    <div
+                      key={cust.id}
+                      onClick={() => handleSelectExistingCustomer(cust)}
+                      className="p-2.5 text-xs hover:bg-slate-50 cursor-pointer flex items-center justify-between"
+                    >
+                      <div>
+                        <span className="font-bold text-slate-900">{cust.name}</span>
+                        <span className="text-slate-500 ml-2">({cust.phone})</span>
+                      </div>
+                      <span className="text-[10px] font-bold text-[#00545C] bg-emerald-50 px-2 py-0.5 rounded">
+                        Use Customer
+                      </span>
                     </div>
-                    <span className="text-[10px] font-bold text-[#00545C] bg-emerald-50 px-2 py-0.5 rounded">
-                      Use Customer
-                    </span>
-                  </div>
-                ))}
-            </div>
+                  ))}
+              </div>
+            </>
           )}
         </div>
 
@@ -1669,23 +1695,21 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
                         />
                       </td>
 
-                      {/* Unit Dropdown / Editable */}
+                      {/* Unit Selector (clean native dropdown, no floating datalist preview overlay) */}
                       <td className="py-2 px-2 text-center">
-                        <div className="relative">
-                          <input
-                            type="text"
-                            list={`unit-options-${idx}`}
-                            value={item.unit || 'Nos'}
-                            onChange={(e) => updateItemUnit(idx, e.target.value)}
-                            className="w-20 text-center font-bold text-xs py-1 px-1.5 border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-1 focus:ring-[#00545C]"
-                            title="Click to edit unit (e.g. Nos, Ltr, Kg, Box, Bag, Can)"
-                          />
-                          <datalist id={`unit-options-${idx}`}>
-                            {COMMON_UNITS.map(u => (
-                              <option key={u} value={u} />
-                            ))}
-                          </datalist>
-                        </div>
+                        <select
+                          value={item.unit || 'Nos'}
+                          onChange={(e) => updateItemUnit(idx, e.target.value)}
+                          className="w-20 text-center font-bold text-xs py-1.5 px-1 border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-1 focus:ring-[#00545C] cursor-pointer"
+                          title="Select measurement unit"
+                        >
+                          {!COMMON_UNITS.includes(item.unit || 'Nos') && (
+                            <option value={item.unit}>{item.unit}</option>
+                          )}
+                          {COMMON_UNITS.map(u => (
+                            <option key={u} value={u}>{u}</option>
+                          ))}
+                        </select>
                       </td>
 
                       {/* QUANTITY INPUT WITH STEPPER BUTTONS & ERROR HIGHLIGHT */}
@@ -1975,32 +1999,6 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
 
             </div>
 
-            {/* Submit Action Button with IDEMPOTENCY DEFENSE */}
-            <button
-              type="button"
-              disabled={isSubmitting || items.length === 0}
-              onClick={handleSubmitQuotation}
-              className={`w-full py-3.5 px-4 rounded-xl text-sm font-black shadow-md transition-all transform flex items-center justify-center space-x-2 cursor-pointer ${
-                items.length > 0 && !isSubmitting
-                  ? editingQuote 
-                    ? 'bg-amber-600 hover:bg-amber-700 text-white active:scale-95 shadow-amber-600/20'
-                    : 'bg-[#00545C] hover:bg-[#003B40] text-white active:scale-95 shadow-[#00545C]/20'
-                  : 'bg-slate-200 text-slate-400 cursor-not-allowed'
-              }`}
-            >
-              {isSubmitting ? (
-                <>
-                  <Loader2 className="w-5 h-5 animate-spin" />
-                  <span>{editingQuote ? 'Updating Quotation…' : 'Generating Quotation…'}</span>
-                </>
-              ) : (
-                <>
-                  <Check className="w-5 h-5" />
-                  <span>{editingQuote ? `✓ Update & Save Quotation (${editingQuote.quotation_number})` : '✓ Create Quotation & Preview PDF'}</span>
-                </>
-              )}
-            </button>
-
           </div>
         </div>
 
@@ -2261,6 +2259,7 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
       {showPdfModal && createdQuotation && (
         <QuotationPdfModal
           quotation={createdQuotation}
+          whatsappOnly={Boolean(createdQuotation?.whatsappOnly)}
           onClose={() => {
             setShowPdfModal(false);
           }}

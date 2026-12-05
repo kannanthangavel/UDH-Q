@@ -18,6 +18,7 @@ frontend/dist/
 # SQLite WAL and shared-memory temporary files
 backend/storage/*.sqlite-shm
 backend/storage/*.sqlite-wal
+backend/storage/backups/
 
 # Vercel & Deploy CLI cache
 .vercel/

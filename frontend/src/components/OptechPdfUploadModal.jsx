@@ -4,7 +4,7 @@ import {
   Download, MessageSquare, ArrowRight, X, Sparkles, Building2,
   ChevronRight, Phone, MapPin, Hash, Calendar, Layers, Check, ShieldCheck, AlertTriangle
 } from 'lucide-react';
-import { api } from '../api/client';
+import { api, downloadPdfFromApi } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { calculateQuotationFinancials } from '../utils/quotationEngine';
 import { toYMDString } from '../utils/dateHelper';
@@ -225,40 +225,48 @@ export default function OptechPdfUploadModal({
         }))
       };
 
-      const res = await api.createQuotation(quotePayload);
+      const convPayload = {
+        ...quotePayload,
+        source_type: 'optech_pdf',
+        source_filename: fileName || '',
+        optech_quote_no: parsedData?.referenceNo || quotationNumber.trim(),
+        optech_date: quotePayload.quotation_date,
+        validity_days: validityDays,
+        action_taken: action,
+        origin_screen: 'optech_modal'
+      };
 
-      if (res && res.quotation) {
+      const res = await api.createConversion(convPayload);
+
+      if (res && res.conversion) {
+        const conversionDoc = {
+          ...res.conversion,
+          quotation_date: res.conversion.optech_date || quotePayload.quotation_date,
+          validity_date: res.conversion.valid_until || validityDate,
+          payment_terms: res.conversion.terms_mode || quotePayload.payment_terms,
+          grand_total: res.conversion.total_amount ?? quotePayload.grand_total,
+          isConversion: true,
+          whatsappOnly: true
+        };
+
         if (action === 'download') {
-          // Trigger instant reliable download of the converted PDF
-          const downloadUrl = api.getApiUrl(`/quotations/${res.quotation.id}/pdf?format=${paperFormat}&download=true`);
-          const safeCust = (res.quotation.customer_name || 'Customer').trim().replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-          const safeQuoteNo = (res.quotation.quotation_number || 'Quote').trim().replace(/[^A-Za-z0-9\-]+/g, '_');
+          const safeCust = (conversionDoc.customer_name || 'Customer').trim().replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+          const safeQuoteNo = (conversionDoc.quotation_number || 'Quote').trim().replace(/[^A-Za-z0-9\-]+/g, '_');
           const targetFilename = `${safeCust}_${safeQuoteNo}.pdf`;
-          try {
-            const blobRes = await fetch(downloadUrl);
-            if (!blobRes.ok) throw new Error(`HTTP ${blobRes.status}`);
-            const blob = await blobRes.blob();
-            const objectUrl = window.URL.createObjectURL(blob);
-            const link = document.createElement('a');
-            link.href = objectUrl;
-            link.download = targetFilename;
-            document.body.appendChild(link);
-            link.click();
-            link.remove();
-            setTimeout(() => window.URL.revokeObjectURL(objectUrl), 1500);
-          } catch (e) {
-            console.warn('Direct blob download failed, falling back to window.open:', e);
-            window.open(downloadUrl, '_blank');
-          }
+          await downloadPdfFromApi(`/conversions/${conversionDoc.id}/pdf?format=${paperFormat}&download=true`, targetFilename);
         }
 
         if (onQuotationCreated) {
-          onQuotationCreated(res.quotation, { openWhatsApp: action === 'share' });
+          onQuotationCreated(conversionDoc, {
+            openWhatsApp: action === 'share',
+            isConversion: true,
+            whatsappOnly: true
+          });
         }
         onClose();
         resetAll();
       } else {
-        setParseError(res.error || 'Failed to create quotation.');
+        setParseError(res.error || 'Failed to convert Optech quotation PDF.');
       }
     } catch (err) {
       setParseError(err.message || 'Error generating UD-QM quotation.');
@@ -585,23 +593,23 @@ export default function OptechPdfUploadModal({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   {/* Quote Number (SAM Quote Number from Optech) */}
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                      Quotation / Estimate # *
-                    </label>
-                    <div className="relative">
-                      <input
-                        type="text"
-                        value={quotationNumber}
-                        onChange={e => setQuotationNumber(e.target.value)}
-                        placeholder="e.g. 1182"
-                        className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00545C] font-mono font-bold text-[#00545C]"
-                      />
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[11px] font-bold text-slate-700">
+                        Quotation / Estimate # *
+                      </label>
                       {parsedData?.referenceNo && (
-                        <span className="absolute right-2 top-2 text-[10px] font-bold text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded">
-                          Optech No
+                        <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
+                          Optech: {parsedData.referenceNo}
                         </span>
                       )}
                     </div>
+                    <input
+                      type="text"
+                      value={quotationNumber}
+                      onChange={e => setQuotationNumber(e.target.value)}
+                      placeholder="e.g. 1182"
+                      className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00545C] font-mono font-bold text-[#00545C]"
+                    />
                     <span className="text-[10px] text-slate-500 mt-1 block">
                       Matches Optech quote number automatically.
                     </span>
@@ -970,15 +978,6 @@ export default function OptechPdfUploadModal({
             <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
-                onClick={handleLoadIntoStudio}
-                className="inline-flex items-center space-x-1.5 px-4 py-2.5 rounded-xl border border-[#00545C] bg-white text-[#00545C] hover:bg-emerald-50 text-xs font-bold cursor-pointer transition-colors"
-              >
-                <span>Edit in Quotation Studio</span>
-                <ChevronRight className="w-4 h-4" />
-              </button>
-
-              <button
-                type="button"
                 disabled={isCreatingQuote}
                 onClick={() => handleConvert('download')}
                 className="inline-flex items-center space-x-1.5 px-4 py-2.5 rounded-xl bg-[#7DBA00] hover:bg-[#8ee000] text-[#003B40] text-xs font-black shadow-md cursor-pointer transition-all transform active:scale-95 disabled:opacity-50"
@@ -1001,7 +1000,7 @@ export default function OptechPdfUploadModal({
                 disabled={isCreatingQuote}
                 onClick={() => handleConvert('share')}
                 className="inline-flex items-center space-x-1.5 px-4.5 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#20ba59] text-white text-xs font-black shadow-md cursor-pointer transition-all transform active:scale-95 disabled:opacity-50"
-                title="Convert and immediately share via WhatsApp with attached PDF"
+                title="Convert and share via WhatsApp with attached PDF"
               >
                 <MessageSquare className="w-4 h-4 text-white" />
                 <span>Convert & Share WhatsApp</span>

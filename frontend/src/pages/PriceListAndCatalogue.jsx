@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { 
   FileSpreadsheet, Upload, Download, Printer, Search, 
   Layers, CheckCircle2, AlertTriangle, FileText, RefreshCw,
-  Clock, Shield, ArrowRight, Eye, Sparkles, Plus, X, Check
+  Clock, Shield, ArrowRight, Eye, Sparkles, Plus, X, Check, Trash2
 } from 'lucide-react';
 import { api, getApiUrl } from '../api/client';
 import { useAuth } from '../context/AuthContext';
@@ -430,6 +430,36 @@ export default function PriceListAndCatalogue({ onAddToQuote }) {
                 <Plus className="w-4 h-4" />
                 <span>+ Add Product</span>
               </button>
+
+              {isAdmin && (counts?.total || 0) > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDialog({
+                    isOpen: true,
+                    title: 'Clear Entire Price List',
+                    message: `Permanently delete all ${counts.total} products from your Price List? You can re-upload an Excel sheet or add products manually anytime.`,
+                    confirmText: 'Clear All Products',
+                    cancelText: 'Cancel',
+                    type: 'danger',
+                    onConfirm: async () => {
+                      setConfirmDialog(prev => ({ ...prev, isOpen: false }));
+                      try {
+                        await api.resetAllProducts();
+                        showToast('✓ Price list cleared completely');
+                        loadCounts();
+                        loadProducts();
+                      } catch (err) {
+                        showToast('Failed to clear price list: ' + err.message, true);
+                      }
+                    }
+                  })}
+                  className="flex items-center space-x-1 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs whitespace-nowrap cursor-pointer"
+                  title="Delete all items in Price List"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Clear All</span>
+                </button>
+              )}
             </div>
           </div>
 

@@ -25,6 +25,31 @@ export default function Quotations({ setActivePage, onEditQuotation }) {
   const [selectedQuoteForWa, setSelectedQuoteForWa] = useState(null);
   const [selectedQuoteForEmail, setSelectedQuoteForEmail] = useState(null);
   const [viewQuoteDetail, setViewQuoteDetail] = useState(null);
+  const [showClearModal, setShowClearModal] = useState(false);
+  const [clearConfirmText, setClearConfirmText] = useState('');
+  const [isClearingAll, setIsClearingAll] = useState(false);
+
+  function openClearHistoryModal() {
+    setClearConfirmText('');
+    setShowClearModal(true);
+  }
+
+  async function handleConfirmClearHistory(e) {
+    e.preventDefault();
+    if (clearConfirmText.trim().toUpperCase() !== 'DELETE ALL' || isClearingAll) return;
+    try {
+      setIsClearingAll(true);
+      const res = await api.resetAllQuotations('DELETE ALL');
+      setShowClearModal(false);
+      setClearConfirmText('');
+      showToast(`✓ ${res.message || 'Cleared quotation history'}${res.backupFile ? ' (Backup saved)' : ''}`);
+      loadQuotations();
+    } catch (err) {
+      showToast('Failed to clear quote history: ' + err.message, true);
+    } finally {
+      setIsClearingAll(false);
+    }
+  }
 
   // Dialog State (replaces native confirm/alert)
   const [dialogConfig, setDialogConfig] = useState({
@@ -202,13 +227,26 @@ export default function Quotations({ setActivePage, onEditQuotation }) {
           </p>
         </div>
 
-        <button
-          onClick={() => setActivePage('create-quotation')}
-          className="flex items-center space-x-2 px-5 py-2.5 rounded-xl bg-[#7DBA00] hover:bg-[#8ee000] text-[#003B40] font-black text-xs sm:text-sm shadow-md transition-all active:scale-95"
-        >
-          <PlusCircle className="w-4 h-4 text-[#003B40]" />
-          <span>+ Create Quotation</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {quotations.length > 0 && (
+            <button
+              type="button"
+              onClick={openClearHistoryModal}
+              className="flex items-center space-x-1.5 px-4 py-2.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs shadow-xs transition-all cursor-pointer"
+              title="Clear all quote history for your account (creates automatic backup)"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Clear Quote History</span>
+            </button>
+          )}
+          <button
+            onClick={() => setActivePage('create-quotation')}
+            className="flex items-center space-x-2 px-5 py-2.5 rounded-xl bg-[#7DBA00] hover:bg-[#8ee000] text-[#003B40] font-black text-xs sm:text-sm shadow-md transition-all active:scale-95 cursor-pointer"
+          >
+            <PlusCircle className="w-4 h-4 text-[#003B40]" />
+            <span>+ Create Quotation</span>
+          </button>
+        </div>
       </div>
 
       {/* Filter and Search Bar */}
@@ -472,6 +510,54 @@ export default function Quotations({ setActivePage, onEditQuotation }) {
             await handleDelete(q);
           }}
         />
+      )}
+
+      {/* Authorized Clear All Quote History Confirmation Modal */}
+      {showClearModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <form onSubmit={handleConfirmClearHistory} className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-rose-200 space-y-4">
+            <div className="flex items-start space-x-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center flex-shrink-0">
+                <AlertCircle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-black text-slate-900">Clear All Quote History</h3>
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  This permanently deletes all quotations belonging to your user account (<strong className="text-rose-700">{totalCount} quote(s)</strong>). An automatic JSON backup is created before deletion. Separate Optech PDF Conversion records are not affected.
+                </p>
+              </div>
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                Type <span className="font-mono text-rose-700">DELETE ALL</span> to confirm
+              </label>
+              <input
+                type="text"
+                autoFocus
+                value={clearConfirmText}
+                onChange={(e) => setClearConfirmText(e.target.value)}
+                placeholder="DELETE ALL"
+                className="w-full px-3.5 py-2 text-xs font-mono font-bold border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-rose-500"
+              />
+            </div>
+            <div className="flex items-center justify-end space-x-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowClearModal(false)}
+                className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={clearConfirmText.trim().toUpperCase() !== 'DELETE ALL' || isClearingAll}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black disabled:opacity-40 cursor-pointer"
+              >
+                {isClearingAll ? 'Clearing...' : 'Confirm & Clear History'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {/* Themed Confirmation & Action Dialog */}

@@ -3,9 +3,12 @@ const assert = require('node:assert/strict');
 const http = require('http');
 const app = require('../backend/src/app');
 const { db } = require('../backend/src/db/database');
+const { hashPassword, generateToken } = require('../backend/src/utils/security');
 
 let server;
 let baseUrl;
+let authToken;
+let testUserId;
 
 test.before(async () => {
   await new Promise((resolve) => {
@@ -16,9 +19,27 @@ test.before(async () => {
       resolve();
     });
   });
+
+  const uRes = db.prepare(`
+    INSERT INTO users (name, email, password_hash, role)
+    VALUES (?, ?, ?, 'admin')
+  `).run('EditLifecycle Tester', `edit_life_${Date.now()}@test.local`, hashPassword('TestPass123!'));
+  testUserId = uRes.lastInsertRowid;
+  authToken = generateToken();
+  db.prepare('INSERT INTO user_sessions (token, user_id, expires_at) VALUES (?, ?, ?)').run(
+    authToken,
+    testUserId,
+    new Date(Date.now() + 86400000).toISOString()
+  );
 });
 
 test.after(async () => {
+  try {
+    db.prepare('DELETE FROM quotation_items WHERE quotation_id IN (SELECT id FROM quotations WHERE user_id = ?)').run(testUserId);
+    db.prepare('DELETE FROM quotations WHERE user_id = ?').run(testUserId);
+    db.prepare('DELETE FROM customers WHERE user_id = ?').run(testUserId);
+    db.prepare('DELETE FROM users WHERE id = ?').run(testUserId);
+  } catch {}
   await new Promise((resolve) => server.close(resolve));
 });
 
@@ -29,7 +50,10 @@ test('Quotation Edit and Delete API Lifecycle', async (t) => {
   await t.test('1. Create an initial quotation for editing test', async () => {
     const res = await fetch(`${baseUrl}/api/quotations`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`
+      },
       body: JSON.stringify({
         customer_name: 'Edit Tester',
         customer_phone: '9842799999',
@@ -65,10 +89,12 @@ test('Quotation Edit and Delete API Lifecycle', async (t) => {
   });
 
   await t.test('2. Edit quotation via PUT /api/quotations/:id', async () => {
-    // We update customer name, items (2 items now), discount to 10%, delivery charges to 100
     const updateRes = await fetch(`${baseUrl}/api/quotations/${createdQuoteId}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`
+      },
       body: JSON.stringify({
         customer_name: 'Edit Tester Updated',
         customer_phone: '9842799999',
@@ -80,7 +106,7 @@ test('Quotation Edit and Delete API Lifecycle', async (t) => {
             details: 'SP-39 Glossy',
             hsn_sac: '32082090',
             unit: 'Nos',
-            quantity: 3, // updated qty from 2 to 3 => 3 * 160 = 480
+            quantity: 3,
             sale_rate: 160.00
           },
           {
@@ -88,14 +114,14 @@ test('Quotation Edit and Delete API Lifecycle', async (t) => {
             details: 'Standard',
             hsn_sac: '96034020',
             unit: 'Nos',
-            quantity: 4, // 4 * 25 = 100
+            quantity: 4,
             sale_rate: 25.00
           }
         ],
-        discount_percent: 10, // subtotal = 580, disc 10% = 58, net = 522
+        discount_percent: 10,
         gst_rate: 18,
         is_tax_inclusive: true,
-        delivery_charges: 100, // grandTotal = 522 + 100 = 622
+        delivery_charges: 100,
         paper_format: 'A5',
         notes: 'Updated quote notes'
       })
@@ -107,7 +133,6 @@ test('Quotation Edit and Delete API Lifecycle', async (t) => {
     assert.equal(updateBody.quotation_number, quoteNumber);
     assert.equal(updateBody.grand_total, 622);
 
-    // Verify database record has updated values
     const checkDb = db.prepare('SELECT * FROM quotations WHERE id = ?').get(createdQuoteId);
     assert.equal(checkDb.customer_name, 'Edit Tester Updated');
     assert.equal(checkDb.subtotal, 580);
@@ -116,7 +141,6 @@ test('Quotation Edit and Delete API Lifecycle', async (t) => {
     assert.equal(checkDb.grand_total, 622);
     assert.equal(checkDb.paper_format, 'A5');
 
-    // Verify items in DB
     const itemsDb = db.prepare('SELECT * FROM quotation_items WHERE quotation_id = ?').all(createdQuoteId);
     assert.equal(itemsDb.length, 2);
     assert.equal(itemsDb[0].quantity, 3);
@@ -125,23 +149,23 @@ test('Quotation Edit and Delete API Lifecycle', async (t) => {
 
   await t.test('3. Delete quotation via DELETE /api/quotations/:id', async () => {
     const deleteRes = await fetch(`${baseUrl}/api/quotations/${createdQuoteId}`, {
-      method: 'DELETE'
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${authToken}` }
     });
 
     assert.equal(deleteRes.status, 200);
     const deleteBody = await deleteRes.json();
     assert.equal(deleteBody.success, true);
 
-    // Verify quotation is deleted from DB
     const checkDeleted = db.prepare('SELECT * FROM quotations WHERE id = ?').get(createdQuoteId);
     assert.equal(checkDeleted, undefined);
 
-    // Verify items are deleted from DB
     const checkItems = db.prepare('SELECT * FROM quotation_items WHERE quotation_id = ?').all(createdQuoteId);
     assert.equal(checkItems.length, 0);
 
-    // Verify GET /api/quotations/:id returns 404
-    const getRes = await fetch(`${baseUrl}/api/quotations/${createdQuoteId}`);
+    const getRes = await fetch(`${baseUrl}/api/quotations/${createdQuoteId}`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
     assert.equal(getRes.status, 404);
   });
 });

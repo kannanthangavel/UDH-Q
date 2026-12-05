@@ -2,9 +2,15 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const app = require('../backend/src/app');
+const { db } = require('../backend/src/db/database');
+const { hashPassword, generateToken } = require('../backend/src/utils/security');
 
 let server;
 let baseUrl;
+let adminToken;
+let staffToken;
+let testAdminId;
+let testStaffId;
 
 test.before(async () => {
   await new Promise((resolve) => {
@@ -15,9 +21,34 @@ test.before(async () => {
       resolve();
     });
   });
+
+  // Create isolated test admin & staff accounts and sessions (never mutating real master account)
+  const adminRes = db.prepare(`
+    INSERT INTO users (name, email, password_hash, role)
+    VALUES (?, ?, ?, 'admin')
+  `).run('E2E Admin', `e2e_admin_${Date.now()}@test.local`, hashPassword('TestPass123!'));
+  testAdminId = adminRes.lastInsertRowid;
+
+  const staffRes = db.prepare(`
+    INSERT INTO users (name, email, password_hash, role)
+    VALUES (?, ?, ?, 'staff')
+  `).run('E2E Staff', `e2e_staff_${Date.now()}@test.local`, hashPassword('TestPass123!'));
+  testStaffId = staffRes.lastInsertRowid;
+
+  adminToken = generateToken();
+  staffToken = generateToken();
+  const future = new Date(Date.now() + 86400000).toISOString();
+  db.prepare('INSERT INTO user_sessions (token, user_id, expires_at) VALUES (?, ?, ?)').run(adminToken, testAdminId, future);
+  db.prepare('INSERT INTO user_sessions (token, user_id, expires_at) VALUES (?, ?, ?)').run(staffToken, testStaffId, future);
 });
 
 test.after(async () => {
+  try {
+    db.prepare('DELETE FROM quotation_items WHERE quotation_id IN (SELECT id FROM quotations WHERE user_id IN (?, ?))').run(testAdminId, testStaffId);
+    db.prepare('DELETE FROM quotations WHERE user_id IN (?, ?)').run(testAdminId, testStaffId);
+    db.prepare('DELETE FROM customers WHERE user_id IN (?, ?)').run(testAdminId, testStaffId);
+    db.prepare('DELETE FROM users WHERE id IN (?, ?)').run(testAdminId, testStaffId);
+  } catch {}
   await new Promise((resolve) => server.close(resolve));
 });
 
@@ -28,8 +59,15 @@ test('Health check endpoint returns ok', async () => {
   assert.equal(data.status, 'ok');
 });
 
+test('Unauthenticated protected endpoints return 401', async () => {
+  const res = await fetch(`${baseUrl}/api/quotations`);
+  assert.equal(res.status, 401);
+});
+
 test('Dashboard metrics endpoint returns loaded counts', async () => {
-  const res = await fetch(`${baseUrl}/api/dashboard`);
+  const res = await fetch(`${baseUrl}/api/dashboard`, {
+    headers: { Authorization: `Bearer ${adminToken}` }
+  });
   assert.equal(res.status, 200);
   const data = await res.json();
   assert.ok(data.metrics.totalProducts >= 5000, 'Should have >= 5000 products loaded');
@@ -38,9 +76,9 @@ test('Dashboard metrics endpoint returns loaded counts', async () => {
 });
 
 test('Products endpoint masks internal fields for staff but reveals for admin', async () => {
-  // 1. Staff query
+  // 1. Real Staff session query
   const staffRes = await fetch(`${baseUrl}/api/products?limit=5`, {
-    headers: { 'x-user-role': 'staff' }
+    headers: { Authorization: `Bearer ${staffToken}` }
   });
   assert.equal(staffRes.status, 200);
   const staffData = await staffRes.json();
@@ -51,9 +89,9 @@ test('Products endpoint masks internal fields for staff but reveals for admin', 
   assert.equal(staffProduct.cost, undefined, 'Staff must not see cost');
   assert.ok(typeof staffProduct.sale_rate === 'number', 'Staff must see sale_rate');
 
-  // 2. Admin query
+  // 2. Real Admin session query
   const adminRes = await fetch(`${baseUrl}/api/products?limit=5`, {
-    headers: { 'x-user-role': 'admin' }
+    headers: { Authorization: `Bearer ${adminToken}` }
   });
   assert.equal(adminRes.status, 200);
   const adminData = await adminRes.json();
@@ -64,9 +102,8 @@ test('Products endpoint masks internal fields for staff but reveals for admin', 
 });
 
 test('Create Quotation issues unique UDQ-YYYY-000001 number and validates calculations', async () => {
-  // Fetch sample products
   const pRes = await fetch(`${baseUrl}/api/products?limit=2`, {
-    headers: { 'x-user-role': 'admin' }
+    headers: { Authorization: `Bearer ${adminToken}` }
   });
   const { products } = await pRes.json();
 
@@ -102,7 +139,7 @@ test('Create Quotation issues unique UDQ-YYYY-000001 number and validates calcul
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'x-user-role': 'admin'
+      Authorization: `Bearer ${adminToken}`
     },
     body: JSON.stringify(payload)
   });
@@ -112,27 +149,34 @@ test('Create Quotation issues unique UDQ-YYYY-000001 number and validates calcul
   assert.ok(data.success);
   assert.match(data.quotation_number, /^UDQ-\d{4}-\d{6}$/);
 
-  // Fetch created quotation
-  const qRes = await fetch(`${baseUrl}/api/quotations/${data.id}`);
+  const qRes = await fetch(`${baseUrl}/api/quotations/${data.id}`, {
+    headers: { Authorization: `Bearer ${adminToken}` }
+  });
   assert.equal(qRes.status, 200);
   const { quotation } = await qRes.json();
   assert.equal(quotation.items.length, 2);
   assert.equal(quotation.customer_name, 'Test Customer E2E');
   assert.ok(quotation.grand_total > 0);
 
-  // Verify PDF stream
-  const pdfRes = await fetch(`${baseUrl}/api/quotations/${data.id}/pdf`);
+  const pdfRes = await fetch(`${baseUrl}/api/quotations/${data.id}/pdf`, {
+    headers: { Authorization: `Bearer ${adminToken}` }
+  });
   assert.equal(pdfRes.status, 200);
   assert.equal(pdfRes.headers.get('content-type'), 'application/pdf');
   const pdfBuffer = await pdfRes.arrayBuffer();
   assert.ok(pdfBuffer.byteLength > 1000, 'PDF should have valid binary content');
+  assert.equal(Buffer.from(pdfBuffer.slice(0, 5)).toString('utf8'), '%PDF-');
 
-  // Clean up created quotation so DB remains fresh and clean
-  await fetch(`${baseUrl}/api/quotations/${data.id}`, { method: 'DELETE' });
+  await fetch(`${baseUrl}/api/quotations/${data.id}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${adminToken}` }
+  });
 });
 
 test('Price List PDF streams valid PDF with exact 7 columns', async () => {
-  const res = await fetch(`${baseUrl}/api/price-list/pdf?section=paints&format=a4`);
+  const res = await fetch(`${baseUrl}/api/price-list/pdf?section=paints&format=a4`, {
+    headers: { Authorization: `Bearer ${adminToken}` }
+  });
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('content-type'), 'application/pdf');
   const buffer = await res.arrayBuffer();
@@ -140,7 +184,9 @@ test('Price List PDF streams valid PDF with exact 7 columns', async () => {
 });
 
 test('Settings endpoint returns company credentials and Indian Bank details', async () => {
-  const res = await fetch(`${baseUrl}/api/settings`);
+  const res = await fetch(`${baseUrl}/api/settings`, {
+    headers: { Authorization: `Bearer ${adminToken}` }
+  });
   assert.equal(res.status, 200);
   const { settings } = await res.json();
   assert.equal(settings.company_name, 'UDHAYAM AGENCIES');
@@ -150,10 +196,12 @@ test('Settings endpoint returns company credentials and Indian Bank details', as
 });
 
 test('Customer deletion endpoint DELETE /api/customers/:id removes customer cleanly', async () => {
-  // 1. Create a customer to test deletion
   const createRes = await fetch(`${baseUrl}/api/customers`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminToken}`
+    },
     body: JSON.stringify({
       name: 'Temp Delete Customer',
       phone: '+91 99999 88888',
@@ -165,16 +213,17 @@ test('Customer deletion endpoint DELETE /api/customers/:id removes customer clea
   const { customer } = await createRes.json();
   assert.ok(customer.id);
 
-  // 2. Delete customer via DELETE /api/customers/:id
   const deleteRes = await fetch(`${baseUrl}/api/customers/${customer.id}`, {
-    method: 'DELETE'
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${adminToken}` }
   });
   assert.equal(deleteRes.status, 200);
   const deleteBody = await deleteRes.json();
   assert.equal(deleteBody.success, true);
 
-  // 3. Verify customer is no longer found in list
-  const listRes = await fetch(`${baseUrl}/api/customers?search=9999988888`);
+  const listRes = await fetch(`${baseUrl}/api/customers?search=9999988888`, {
+    headers: { Authorization: `Bearer ${adminToken}` }
+  });
   const { customers } = await listRes.json();
   assert.equal(customers.length, 0);
 });

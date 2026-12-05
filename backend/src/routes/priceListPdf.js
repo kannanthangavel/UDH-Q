@@ -1,10 +1,11 @@
 const express = require('express');
 const router = express.Router();
 const { db } = require('../db/database');
+const { requireAuth } = require('../middleware/auth');
 const { generatePriceListPdf } = require('../services/pdfService');
 
 // GET /api/price-list/pdf
-router.get('/pdf', (req, res) => {
+router.get('/pdf', requireAuth, (req, res) => {
   const { section = 'combined', format = 'a4', download = 'false' } = req.query;
   const paperFormat = format.toUpperCase() === 'A5' ? 'A5' : 'A4';
   const sec = section.toLowerCase();

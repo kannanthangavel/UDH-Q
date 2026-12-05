@@ -154,13 +154,35 @@ export default function Customers({ setActivePage, onStartQuoteForCustomer }) {
           </p>
         </div>
 
-        <button
-          onClick={openCreateModal}
-          className="flex items-center space-x-2 px-5 py-2.5 rounded-xl bg-[#7DBA00] hover:bg-[#8ee000] text-[#003B40] font-black text-xs sm:text-sm shadow-md transition-all active:scale-95"
-        >
-          <Plus className="w-4 h-4 text-[#003B40]" />
-          <span>+ Add Customer</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {customers.length > 0 && (
+            <button
+              type="button"
+              onClick={async () => {
+                if (!window.confirm(`Delete all ${customers.length} customer(s) permanently?`)) return;
+                try {
+                  await api.resetAllCustomers();
+                  setToastMessage('All customers cleared successfully.');
+                  setTimeout(() => setToastMessage(''), 4000);
+                  loadCustomers();
+                } catch (err) {
+                  setDeleteError(err.message || 'Failed to clear customers');
+                }
+              }}
+              className="flex items-center space-x-1.5 px-4 py-2.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Clear Customers</span>
+            </button>
+          )}
+          <button
+            onClick={openCreateModal}
+            className="flex items-center space-x-2 px-5 py-2.5 rounded-xl bg-[#7DBA00] hover:bg-[#8ee000] text-[#003B40] font-black text-xs sm:text-sm shadow-md transition-all active:scale-95 cursor-pointer"
+          >
+            <Plus className="w-4 h-4 text-[#003B40]" />
+            <span>+ Add Customer</span>
+          </button>
+        </div>
       </div>
 
       {/* Search Input */}

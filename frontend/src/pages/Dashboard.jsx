@@ -475,6 +475,7 @@ export default function Dashboard({ setActivePage, onStartQuoteWithImport }) {
       {selectedQuoteForPdf && (
         <QuotationPdfModal
           quotation={selectedQuoteForPdf}
+          whatsappOnly={Boolean(selectedQuoteForPdf?.whatsappOnly)}
           onClose={() => setSelectedQuoteForPdf(null)}
           onShareWhatsApp={() => {
             const q = selectedQuoteForPdf;

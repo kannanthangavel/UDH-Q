@@ -9,12 +9,42 @@ const { calculateQuotationFinancials } = require('../utils/quotationEngine');
 const { resolveQuotationQrSource } = require('./qrService');
 
 let cachedFontCss = null;
+let cachedLaunchOptionsPromise = null;
+let warmBrowser = null;
+let warmBrowserIdleTimer = null;
 let pdfQueue = Promise.resolve();
+
+const WARM_BROWSER_IDLE_MS = (process.env.NODE_ENV === 'test' || process.env.NODE_TEST_CONTEXT) ? 1500 : 120000;
 
 function runQueued(task) {
   const next = pdfQueue.then(task, task);
   pdfQueue = next.catch(() => {});
   return next;
+}
+
+async function closeWarmBrowser() {
+  if (warmBrowserIdleTimer) {
+    clearTimeout(warmBrowserIdleTimer);
+    warmBrowserIdleTimer = null;
+  }
+  if (warmBrowser) {
+    const target = warmBrowser;
+    warmBrowser = null;
+    await Promise.race([
+      target.close().catch(() => {}),
+      new Promise(resolve => setTimeout(resolve, 2500))
+    ]);
+  }
+}
+
+function scheduleWarmBrowserCleanup() {
+  if (warmBrowserIdleTimer) clearTimeout(warmBrowserIdleTimer);
+  warmBrowserIdleTimer = setTimeout(() => {
+    closeWarmBrowser().catch(() => {});
+  }, WARM_BROWSER_IDLE_MS);
+  if (typeof warmBrowserIdleTimer.unref === 'function') {
+    warmBrowserIdleTimer.unref();
+  }
 }
 
 function escapeHtml(value) {
@@ -1052,6 +1082,8 @@ async function generateQuotationPdf(quotation, settings = {}, res = null) {
     });
   }
 
+  const t0 = Date.now();
+  const reqTag = `pdf-${t0.toString(36)}`;
   const logoDataUrl = getLogoDataUrl(settings);
   const fontCss = getEmbeddedNotoSansCss();
   const html = buildQuotationHtml({
@@ -1062,79 +1094,116 @@ async function generateQuotationPdf(quotation, settings = {}, res = null) {
     qrDataUrl,
     fontCss
   });
+  const tHtml = Date.now();
 
   const isA5 = quotation.paper_format === 'A5';
-  const launchOptions = await resolveLaunchOptions();
+  if (!cachedLaunchOptionsPromise) {
+    cachedLaunchOptionsPromise = resolveLaunchOptions().catch((err) => {
+      cachedLaunchOptionsPromise = null;
+      throw err;
+    });
+  }
+  const launchOptions = await cachedLaunchOptionsPromise;
 
-  const pdfBuffer = await runQueued(async () => {
-    let browser;
+  async function launchFreshBrowser() {
+    const { _sparticuzMod, ...puppeteerOpts } = launchOptions;
     try {
-      const { _sparticuzMod, ...puppeteerOpts } = launchOptions;
-      try {
-        browser = await puppeteer.launch({
-          ...puppeteerOpts,
-          timeout: 30000
-        });
-      } catch (launchErr) {
-        if (
-          process.platform === 'linux' &&
-          _sparticuzMod &&
-          /shared libraries|libnss3|libatk|libgbm|libasound|cannot open shared object/i.test(launchErr.message || '')
-        ) {
-          const os = require('os');
-          const { setupLambdaEnvironment, inflate } = _sparticuzMod;
-          const pkgRoot = path.resolve(path.dirname(require.resolve('@sparticuz/chromium')), '..');
-          const al2023Archive = path.join(pkgRoot, 'bin', 'al2023.tar.br');
-          if (typeof setupLambdaEnvironment === 'function' && typeof inflate === 'function' && fs.existsSync(al2023Archive)) {
-            setupLambdaEnvironment(path.join(os.tmpdir(), 'al2023', 'lib'));
-            await inflate(al2023Archive);
-            browser = await puppeteer.launch({
-              ...puppeteerOpts,
-              timeout: 30000
-            });
-          } else {
-            throw launchErr;
-          }
-        } else {
-          throw launchErr;
+      return await puppeteer.launch({
+        ...puppeteerOpts,
+        timeout: 30000
+      });
+    } catch (launchErr) {
+      if (
+        process.platform === 'linux' &&
+        _sparticuzMod &&
+        /shared libraries|libnss3|libatk|libgbm|libasound|cannot open shared object/i.test(launchErr.message || '')
+      ) {
+        const os = require('os');
+        const { setupLambdaEnvironment, inflate } = _sparticuzMod;
+        const pkgRoot = path.resolve(path.dirname(require.resolve('@sparticuz/chromium')), '..');
+        const al2023Archive = path.join(pkgRoot, 'bin', 'al2023.tar.br');
+        if (typeof setupLambdaEnvironment === 'function' && typeof inflate === 'function' && fs.existsSync(al2023Archive)) {
+          setupLambdaEnvironment(path.join(os.tmpdir(), 'al2023', 'lib'));
+          await inflate(al2023Archive);
+          return await puppeteer.launch({
+            ...puppeteerOpts,
+            timeout: 30000
+          });
         }
       }
+      throw launchErr;
+    }
+  }
 
-      const page = await browser.newPage();
-      await page.setContent(html, { waitUntil: 'domcontentloaded', timeout: 30000 });
-      await page.evaluate(async () => {
-        await document.fonts.ready;
-        const imgs = Array.from(document.images || []);
-        await Promise.all(imgs.map(img => (
-          img.complete
-            ? Promise.resolve()
-            : new Promise(resolve => {
-                img.addEventListener('load', resolve, { once: true });
-                img.addEventListener('error', resolve, { once: true });
-              })
-        )));
-      });
+  async function acquireBrowser() {
+    if (warmBrowser && warmBrowser.connected) {
+      return { browser: warmBrowser, reused: true };
+    }
+    if (warmBrowser) {
+      await closeWarmBrowser();
+    }
+    warmBrowser = await launchFreshBrowser();
+    warmBrowser.once('disconnected', () => {
+      warmBrowser = null;
+    });
+    return { browser: warmBrowser, reused: false };
+  }
 
-      const pdfUint8 = await page.pdf({
-        format: isA5 ? 'A5' : 'A4',
-        landscape: false,
-        printBackground: true,
-        preferCSSPageSize: true,
-        margin: isA5
-          ? { top: '6mm', right: '6mm', bottom: '6mm', left: '6mm' }
-          : { top: '10mm', right: '10mm', bottom: '10mm', left: '10mm' }
-      });
+  let browserAcquireMs = 0;
+  let browserReused = false;
+  let pdfRenderMs = 0;
 
-      return Buffer.from(pdfUint8);
-    } finally {
-      if (browser) {
-        await Promise.race([
-          browser.close().catch(() => {}),
-          new Promise(resolve => setTimeout(resolve, 3000))
-        ]);
+  const pdfBuffer = await runQueued(async () => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let page = null;
+      const tAcquireStart = Date.now();
+      try {
+        const acquired = await acquireBrowser();
+        browserReused = acquired.reused;
+        browserAcquireMs = Date.now() - tAcquireStart;
+
+        const tRenderStart = Date.now();
+        page = await acquired.browser.newPage();
+        await page.setContent(html, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await page.evaluate(async () => {
+          await document.fonts.ready;
+          const imgs = Array.from(document.images || []);
+          await Promise.all(imgs.map(img => (
+            img.complete
+              ? Promise.resolve()
+              : new Promise(resolve => {
+                  img.addEventListener('load', resolve, { once: true });
+                  img.addEventListener('error', resolve, { once: true });
+                })
+          )));
+        });
+
+        const pdfUint8 = await page.pdf({
+          format: isA5 ? 'A5' : 'A4',
+          landscape: false,
+          printBackground: true,
+          preferCSSPageSize: true,
+          margin: isA5
+            ? { top: '6mm', right: '6mm', bottom: '6mm', left: '6mm' }
+            : { top: '10mm', right: '10mm', bottom: '10mm', left: '10mm' }
+        });
+        pdfRenderMs = Date.now() - tRenderStart;
+        scheduleWarmBrowserCleanup();
+        return Buffer.from(pdfUint8);
+      } catch (err) {
+        await closeWarmBrowser();
+        if (attempt === 1) throw err;
+      } finally {
+        if (page) {
+          await page.close().catch(() => {});
+        }
       }
     }
   });
+
+  if (process.env.NODE_ENV !== 'test') {
+    console.log(`[PERF][${reqTag}] htmlMs=${tHtml - t0} browserAcquireMs=${browserAcquireMs} (reused=${browserReused}) pdfRenderMs=${pdfRenderMs} totalMs=${Date.now() - t0}`);
+  }
 
   if (res && typeof res.end === 'function') {
     if (typeof res.setHeader === 'function' && !res.headersSent) {

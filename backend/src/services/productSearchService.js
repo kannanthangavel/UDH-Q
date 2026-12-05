@@ -281,11 +281,24 @@ function extractProductSpecs(rawName) {
   return [...new Set(specs)];
 }
 
+function getBaseNorm(prod) {
+  if (prod && prod.baseNorm !== undefined) return prod.baseNorm;
+  const raw = (prod && (prod.normName || cleanNorm(prod.item_name || ''))) || '';
+  return raw
+    .replace(/(\d+(?:\.\d+)?)(lt|ltr|ml|kg|gm|inch)/g, '')
+    .replace(/(gst|spl|nrml|k)/g, '');
+}
+
+let cachedProductsBySection = null;
+let cachedSisterLookup = new Map();
+
 function getIndexedProducts() {
   const now = Date.now();
   if (cachedProducts && (now - lastCacheTimestamp < 60000)) {
     return cachedProducts;
   }
+  cachedProductsBySection = null;
+  cachedSisterLookup = new Map();
 
   try {
     const rows = db.prepare('SELECT id, s_no, item_name, details, sale_rate, dpl, purc_rate, hsn_sac, main_unit, cost, section, is_active FROM products WHERE is_active = 1 ORDER BY s_no ASC, id ASC').all();
@@ -352,6 +365,9 @@ function getIndexedProducts() {
 
       const normName = cleanNorm(rawName);
       const normDetails = cleanNorm(effectiveDetails);
+      const baseNorm = normName
+        .replace(/(\d+(?:\.\d+)?)(lt|ltr|ml|kg|gm|inch)/g, '')
+        .replace(/(gst|spl|nrml|k)/g, '');
 
       return {
         ...p,
@@ -361,12 +377,22 @@ function getIndexedProducts() {
         rawDetails,
         normName,
         normDetails,
+        baseNorm,
         words,
         specs: [...new Set(specs)],
         colours: [...new Set(colours)],
         types: [...new Set(types)]
       };
     });
+
+    cachedProductsBySection = new Map();
+    for (const item of cachedProducts) {
+      if (!item.specs || item.specs.length === 0) continue;
+      if (!cachedProductsBySection.has(item.section)) {
+        cachedProductsBySection.set(item.section, []);
+      }
+      cachedProductsBySection.get(item.section).push(item);
+    }
 
     lastCacheTimestamp = now;
     return cachedProducts;
@@ -389,55 +415,55 @@ const SIZE_ORDER = [
  */
 function getSisterSizes(prod) {
   if (!prod) return [];
-  const catalog = getIndexedProducts();
+  getIndexedProducts();
   const currentSize = (prod.specs && prod.specs.length > 0) ? prod.specs[0] : '';
-  
-  // Clean product base name by stripping volume/weight/inch specs and clean words
-  const baseNorm = (prod.normName || cleanNorm(prod.item_name || ''))
-    .replace(/(\d+(?:\.\d+)?)(lt|ltr|ml|kg|gm|inch)/g, '')
-    .replace(/(gst|spl|nrml|k)/g, '');
+  const baseNorm = getBaseNorm(prod);
 
   if (baseNorm.length < 3) return [];
 
-  const sisters = [];
-  const seenSizes = new Set();
+  const cacheKey = `${prod.section || ''}::${baseNorm}`;
+  let baseSisters = cachedSisterLookup.get(cacheKey);
 
-  for (const p of catalog) {
-    if (p.section !== prod.section) continue;
-    if (!p.specs || p.specs.length === 0) continue;
-    const pSize = p.specs[0];
+  if (!baseSisters) {
+    const sectionItems = (cachedProductsBySection && cachedProductsBySection.get(prod.section)) || [];
+    const seenSizes = new Set();
+    baseSisters = [];
 
-    const pBaseNorm = (p.normName || cleanNorm(p.item_name || ''))
-      .replace(/(\d+(?:\.\d+)?)(lt|ltr|ml|kg|gm|inch)/g, '')
-      .replace(/(gst|spl|nrml|k)/g, '');
-
-    if (pBaseNorm.includes(baseNorm) || baseNorm.includes(pBaseNorm)) {
-      if (!seenSizes.has(pSize)) {
-        seenSizes.add(pSize);
-        sisters.push({
-          id: p.id,
-          s_no: p.s_no,
-          item_name: p.item_name,
-          details: p.details || p.structuredDetails?.summary || '',
-          packSize: pSize,
-          sale_rate: p.sale_rate,
-          main_unit: p.main_unit || 'Nos',
-          hsn_sac: p.hsn_sac || '',
-          section: p.section,
-          isCurrent: p.id === prod.id || pSize === currentSize
-        });
+    for (const p of sectionItems) {
+      const pSize = p.specs[0];
+      const pBaseNorm = p.baseNorm;
+      if (pBaseNorm.includes(baseNorm) || baseNorm.includes(pBaseNorm)) {
+        if (!seenSizes.has(pSize)) {
+          seenSizes.add(pSize);
+          baseSisters.push({
+            id: p.id,
+            s_no: p.s_no,
+            item_name: p.item_name,
+            details: p.details || p.structuredDetails?.summary || '',
+            packSize: pSize,
+            sale_rate: p.sale_rate,
+            main_unit: p.main_unit || 'Nos',
+            hsn_sac: p.hsn_sac || '',
+            section: p.section
+          });
+        }
       }
     }
+
+    baseSisters.sort((a, b) => {
+      const idxA = SIZE_ORDER.indexOf(a.packSize);
+      const idxB = SIZE_ORDER.indexOf(b.packSize);
+      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+      return a.sale_rate - b.sale_rate;
+    });
+
+    cachedSisterLookup.set(cacheKey, baseSisters);
   }
 
-  sisters.sort((a, b) => {
-    const idxA = SIZE_ORDER.indexOf(a.packSize);
-    const idxB = SIZE_ORDER.indexOf(b.packSize);
-    if (idxA !== -1 && idxB !== -1) return idxA - idxB;
-    return a.sale_rate - b.sale_rate;
-  });
-
-  return sisters;
+  return baseSisters.map((s) => ({
+    ...s,
+    isCurrent: s.id === prod.id || s.packSize === currentSize
+  }));
 }
 
 /**

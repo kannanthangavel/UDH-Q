@@ -104,9 +104,9 @@ function matchProduct(queryText, options = {}) {
   // 6. Confidence Engine & Explainability
   const confidence = evaluateConfidence(scoredCandidates);
 
-  // 7. Format Top Candidates and attach Sister Pack Sizes
-  const topCandidates = scoredCandidates.slice(0, 16).map(c => {
-    const sisterSizes = getSisterSizes(c.product);
+  // 7. Format Top Candidates and attach Sister Pack Sizes (top 6 for fast O(1) rendering)
+  const topCandidates = scoredCandidates.slice(0, 16).map((c, idx) => {
+    const sisterSizes = idx < 6 ? getSisterSizes(c.product) : [];
     return {
       id: c.product.id,
       s_no: c.product.s_no,

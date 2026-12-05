@@ -92,6 +92,7 @@ export const CANONICAL_RENDER_URL = 'https://ud-qm-backend.onrender.com';
 
 export function warmUpBackend() {
   if (typeof window === 'undefined') return;
+  if (!window.location.hostname.includes('vercel.app')) return;
   try {
     fetch(`${CANONICAL_RENDER_URL}/api/health`, { mode: 'no-cors', cache: 'no-store' }).catch(() => {});
   } catch (e) {}
@@ -101,12 +102,134 @@ if (typeof window !== 'undefined') {
   setTimeout(warmUpBackend, 100);
 }
 
+export function setStoredToken(token) {
+  try {
+    if (typeof window === 'undefined') return;
+    if (token) {
+      sessionStorage.setItem('udqm_token', token);
+      localStorage.setItem('udqm_token', token);
+    } else {
+      sessionStorage.removeItem('udqm_token');
+      localStorage.removeItem('udqm_token');
+    }
+  } catch (e) {}
+}
+
 export function getStoredToken() {
   try {
     return (typeof window !== 'undefined' && (sessionStorage.getItem('udqm_token') || localStorage.getItem('udqm_token'))) || '';
   } catch (e) {
     return '';
   }
+}
+
+export function parseContentDispositionFilename(headerVal, fallback) {
+  if (!headerVal || typeof headerVal !== 'string') return fallback;
+  const utfMatch = headerVal.match(/filename\*=UTF-8''([^;]+)/i);
+  if (utfMatch && utfMatch[1]) {
+    try {
+      return decodeURIComponent(utfMatch[1].trim());
+    } catch {}
+  }
+  const asciiMatch = headerVal.match(/filename="?([^";]+)"?/i);
+  if (asciiMatch && asciiMatch[1]) return asciiMatch[1].trim();
+  return fallback;
+}
+
+export async function fetchBinaryPdfBlob(endpointOrUrl, { retries = 2, timeoutMs = 45000 } = {}) {
+  const targetUrl = endpointOrUrl.startsWith('http') || endpointOrUrl.startsWith('/download')
+    ? endpointOrUrl
+    : getApiUrl(endpointOrUrl);
+
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const token = getStoredToken();
+      const headers = { Accept: 'application/pdf' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+
+      const res = await fetch(targetUrl, {
+        method: 'GET',
+        credentials: 'include',
+        cache: 'no-store',
+        headers,
+        signal: controller.signal
+      });
+      clearTimeout(timer);
+
+      if (res.status === 401 && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('udqm:unauthorized', { detail: { code: 'SESSION_REVOKED_OR_EXPIRED' } }));
+        throw new Error('Your session expired or was revoked. Please sign in again.');
+      }
+
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (!res.ok) {
+        if (contentType.includes('application/json')) {
+          const errJson = await res.json().catch(() => ({}));
+          throw new Error(errJson.error || `PDF generation failed (HTTP ${res.status})`);
+        }
+        if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < retries) {
+          await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+          continue;
+        }
+        throw new Error(`Failed to generate PDF (HTTP ${res.status})`);
+      }
+
+      const blob = await res.blob();
+      if (!blob || blob.size < 100) {
+        throw new Error('Downloaded PDF file was empty or incomplete.');
+      }
+
+      const headerSlice = await blob.slice(0, 5).text();
+      if (!contentType.includes('pdf') && !headerSlice.startsWith('%PDF-')) {
+        throw new Error('Server returned an unexpected non-PDF response. Please retry.');
+      }
+      if (!headerSlice.startsWith('%PDF-')) {
+        throw new Error('Generated PDF header check failed (%PDF- signature missing).');
+      }
+
+      const filename = parseContentDispositionFilename(res.headers.get('content-disposition'), null);
+      const safeBlob = blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' });
+      return { blob: safeBlob, filename };
+    } catch (err) {
+      clearTimeout(timer);
+      lastErr = err;
+      if (attempt < retries && !/session expired|unauthorized|empty|header/i.test(err.message || '')) {
+        await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+        continue;
+      }
+      throw lastErr;
+    }
+  }
+  throw lastErr || new Error('PDF download failed');
+}
+
+export async function downloadPdfFromApi(endpointOrUrl, fallbackFilename = 'Quotation.pdf') {
+  const { blob, filename } = await fetchBinaryPdfBlob(endpointOrUrl);
+  const finalName = filename || fallbackFilename;
+  const objectUrl = window.URL.createObjectURL(blob);
+
+  try {
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = finalName;
+    link.rel = 'noopener';
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    // Keep object URL alive for 15s so mobile/Safari download managers complete cleanly
+    setTimeout(() => {
+      try {
+        window.URL.revokeObjectURL(objectUrl);
+      } catch {}
+    }, 15000);
+  }
+
+  return { filename: finalName, sizeBytes: blob.size };
 }
 
 export async function checkBackendHealth(customOrigin = null) {
@@ -179,9 +302,6 @@ export async function request(endpoint, options = {}) {
       headers['Authorization'] = `Bearer ${token}`;
     }
 
-    // Single user profile identifier
-    headers['x-user-role'] = 'admin';
-
     if (options.body instanceof FormData) {
       delete headers['Content-Type'];
       delete headers['content-type'];
@@ -205,6 +325,7 @@ export async function request(endpoint, options = {}) {
     try {
       response = await fetch(url, {
         cache: 'no-store',
+        credentials: 'include',
         ...options,
         headers,
         signal: options.signal || controller.signal
@@ -246,6 +367,11 @@ export async function request(endpoint, options = {}) {
     }
 
     if (!response.ok) {
+      if (response.status === 401 && !cleanEndpoint.startsWith('/auth/login') && !cleanEndpoint.startsWith('/auth/me') && typeof window !== 'undefined') {
+        const errPayload = isJson ? await response.json().catch(() => ({})) : {};
+        window.dispatchEvent(new CustomEvent('udqm:unauthorized', { detail: errPayload }));
+        throw new Error(errPayload.error || 'Session expired or revoked. Please sign in again.');
+      }
       if (isJson) {
         const errorData = await response.json().catch(() => ({}));
         throw new Error(errorData.error || `Request failed with status ${response.status}`);

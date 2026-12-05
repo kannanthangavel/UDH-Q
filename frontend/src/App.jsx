@@ -1,14 +1,17 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import Sidebar from './components/Sidebar';
 import TopHeader from './components/TopHeader';
 import Dashboard from './pages/Dashboard';
 import CreateQuotation from './pages/CreateQuotation';
 import Quotations from './pages/Quotations';
+import PdfConversions from './pages/PdfConversions';
 import PriceListAndCatalogue from './pages/PriceListAndCatalogue';
 import Customers from './pages/Customers';
 import Receipts from './pages/Receipts';
 import SupplierBills from './pages/SupplierBills';
+import SecurityCenter from './pages/SecurityCenter';
+import ApiManagement from './pages/ApiManagement';
 import Settings from './pages/Settings';
 import SmartParserModal from './components/SmartParserModal';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -17,13 +20,23 @@ import LoginScreen from './components/LoginScreen';
 import CustomerDocumentViewer from './components/CustomerDocumentViewer';
 
 function AppContent() {
-  const { user } = useAuth();
+  const { user, loading } = useAuth();
   const [activePage, setActivePage] = useState('dashboard');
   const [customerForQuote, setCustomerForQuote] = useState(null);
   const [quoteImportData, setQuoteImportData] = useState(null);
   const [editingQuotation, setEditingQuotation] = useState(null);
   const [showGlobalParser, setShowGlobalParser] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+
+  // Reset user-facing transient views on account change or logout
+  useEffect(() => {
+    setCustomerForQuote(null);
+    setQuoteImportData(null);
+    setEditingQuotation(null);
+    if (!user) {
+      setActivePage('dashboard');
+    }
+  }, [user?.id]);
 
   // Check if visitor is accessing a public customer download / view link from WhatsApp
   const isCustomerLink = typeof window !== 'undefined' && (
@@ -35,7 +48,16 @@ function AppContent() {
     return <CustomerDocumentViewer />;
   }
 
-  // Mandatory Authentication Gate: Requires Username 'Sash' & Password
+  if (loading) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-[#F5F8F5] text-[#004D40]">
+        <div className="w-10 h-10 border-4 border-[#004D40]/20 border-t-[#7DBA00] rounded-full animate-spin mb-3"></div>
+        <p className="text-xs font-bold tracking-wider uppercase text-slate-600">Verifying UD-QM Session...</p>
+      </div>
+    );
+  }
+
+  // Mandatory Authentication Gate
   if (!user) {
     return <LoginScreen />;
   }
@@ -107,6 +129,18 @@ function AppContent() {
               setActivePage={setActivePage} 
               onEditQuotation={handleEditQuotation}
             />
+          )}
+
+          {activePage === 'conversions' && (
+            <PdfConversions />
+          )}
+
+          {activePage === 'security' && (
+            <SecurityCenter />
+          )}
+
+          {activePage === 'api-management' && user?.role === 'admin' && (
+            <ApiManagement />
           )}
 
           {activePage === 'receipts' && (
