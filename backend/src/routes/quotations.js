@@ -7,8 +7,16 @@ const { requireAuth } = require('../middleware/auth');
 const { generateQuotationPdf } = require('../services/pdfService');
 const { getQuotationPdfFilename } = require('../utils/filenameHelper');
 const { calculateQuotationFinancials } = require('../utils/quotationEngine');
+const { getTodayYMD, addDaysYMD, toYMDString, computeValidityDays, syncValidityTextInTerms, formatToDMY } = require('../utils/dateHelper');
 const { storeUploadedFile } = require('../services/cloudFileService');
 const { publishSyncEvent } = require('../services/syncService');
+
+function getUserDefaultValidityDays(userId) {
+  const userRow = db.prepare("SELECT value FROM user_settings WHERE user_id = ? AND key = 'default_validity_days'").get(userId);
+  if (userRow?.value) return Math.max(1, parseInt(userRow.value, 10) || 7);
+  const globalRow = db.prepare("SELECT value FROM settings WHERE key = 'default_validity_days'").get();
+  return Math.max(1, parseInt(globalRow?.value, 10) || 7);
+}
 
 router.use(requireAuth);
 
@@ -169,8 +177,28 @@ router.post('/', (req, res) => {
   const finalRoundedOff = req.body.rounded_off != null && !is_tax_inclusive ? parseFloat(req.body.rounded_off) : engineResult.roundedOff;
   const gstRateVal = parseFloat(gst_rate) || 18;
 
-  const todayStr = quotation_date || new Date().toISOString().split('T')[0];
-  const validUntilStr = validity_date || new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+  const serverToday = getTodayYMD();
+  const defaultDays = getUserDefaultValidityDays(userId);
+  const todayStr = quotation_date ? toYMDString(quotation_date) : serverToday;
+  if (!todayStr) {
+    return res.status(400).json({ error: 'Invalid Quotation Date provided.' });
+  }
+  if (todayStr < serverToday) {
+    return res.status(400).json({ error: `Quotation Date cannot be in the past (before ${formatToDMY(serverToday)}).` });
+  }
+
+  const validUntilStr = validity_date ? toYMDString(validity_date) : addDaysYMD(todayStr, defaultDays);
+  if (!validUntilStr) {
+    return res.status(400).json({ error: 'Invalid Validity Until Date provided.' });
+  }
+  if (validUntilStr < serverToday || validUntilStr < todayStr) {
+    return res.status(400).json({ error: `Validity Until Date cannot be earlier than Quotation Date or today (${formatToDMY(todayStr)}).` });
+  }
+
+  const effectiveValidDays = computeValidityDays(todayStr, validUntilStr, defaultDays);
+  const resolvedNotes = (notes && notes.trim())
+    ? syncValidityTextInTerms(notes.trim(), effectiveValidDays)
+    : '';
 
   let quotationId = null;
   let quoteNumber = null;
@@ -225,7 +253,7 @@ router.post('/', (req, res) => {
       engineResult.deliveryCharges,
       grandTotal,
       paper_format === 'A5' ? 'A5' : 'A4',
-      notes
+      resolvedNotes
     );
 
     quotationId = result.lastInsertRowid;
@@ -625,7 +653,30 @@ router.put('/:id', (req, res) => {
   const finalRoundedOff = req.body.rounded_off != null && !is_tax_inclusive ? parseFloat(req.body.rounded_off) : engineResult.roundedOff;
   const gstRateVal = parseFloat(gst_rate) || 18;
 
-  const validUntilStr = validity_date || quote.validity_date;
+  const serverToday = getTodayYMD();
+  const defaultDays = getUserDefaultValidityDays(userId);
+  const existingQuoteDateYmd = toYMDString(quote.quotation_date) || serverToday;
+  const existingValidDateYmd = toYMDString(quote.validity_date) || addDaysYMD(existingQuoteDateYmd, defaultDays);
+  const quoteDateStr = req.body.quotation_date ? toYMDString(req.body.quotation_date) : existingQuoteDateYmd;
+  const validUntilStr = validity_date ? toYMDString(validity_date) : existingValidDateYmd;
+
+  if (!quoteDateStr || !validUntilStr) {
+    return res.status(400).json({ error: 'Invalid Quotation Date or Validity Until Date.' });
+  }
+  if (req.body.quotation_date && quoteDateStr !== existingQuoteDateYmd && quoteDateStr < serverToday) {
+    return res.status(400).json({ error: `Quotation Date cannot be moved to a past date (before ${formatToDMY(serverToday)}).` });
+  }
+  if (validUntilStr < quoteDateStr) {
+    return res.status(400).json({ error: `Validity Until Date cannot be earlier than Quotation Date (${formatToDMY(quoteDateStr)}).` });
+  }
+  if (validity_date && validUntilStr !== existingValidDateYmd && validUntilStr < serverToday) {
+    return res.status(400).json({ error: `Validity Until Date cannot be set before today (${formatToDMY(serverToday)}).` });
+  }
+
+  const effectiveValidDays = computeValidityDays(quoteDateStr, validUntilStr, defaultDays);
+  const resolvedEditNotes = notes && notes.trim()
+    ? syncValidityTextInTerms(notes.trim(), effectiveValidDays)
+    : '';
   const targetFormat = (paper_format || quote.paper_format || 'A4').toUpperCase() === 'A5' ? 'A5' : 'A4';
 
   const transaction = db.transaction(() => {
@@ -641,6 +692,7 @@ router.put('/:id', (req, res) => {
         payment_terms = ?,
         rounded_off = ?,
         is_tax_inclusive = ?,
+        quotation_date = ?,
         validity_date = ?,
         status = ?,
         subtotal = ?,
@@ -666,6 +718,7 @@ router.put('/:id', (req, res) => {
       (payment_terms || 'Cash').trim(),
       finalRoundedOff != null ? finalRoundedOff : (Number(rounded_off) || 0),
       is_tax_inclusive ? 1 : 0,
+      quoteDateStr,
       validUntilStr,
       status,
       subtotal,
@@ -676,7 +729,7 @@ router.put('/:id', (req, res) => {
       engineResult.deliveryCharges,
       grandTotal,
       targetFormat,
-      notes.trim(),
+      resolvedEditNotes,
       quote.id,
       userId
     );

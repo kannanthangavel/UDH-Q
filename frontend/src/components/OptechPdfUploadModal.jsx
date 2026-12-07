@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { 
   FileText, Upload, CheckCircle2, AlertCircle, RefreshCw, 
   Download, MessageSquare, ArrowRight, X, Sparkles, Building2,
@@ -8,7 +8,14 @@ import { api, fetchBinaryPdfBlob, triggerBlobDownload } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useSync } from '../context/SyncContext';
 import { calculateQuotationFinancials } from '../utils/quotationEngine';
-import { toYMDString } from '../utils/dateHelper';
+import {
+  toYMDString,
+  getTodayYMD,
+  addDaysYMD,
+  computeValidityDays,
+  syncValidityTextInTerms,
+  formatToDMY
+} from '../utils/dateHelper';
 
 const DEFAULT_OFFICIAL_TERMS =
   '1. Quotation valid for 15 days from date of issue.\n2. Goods once sold will not be taken back or exchanged.\n3. 100% payment on delivery / as per agreed terms.\n4. Subject to Perundurai jurisdiction only.';
@@ -26,21 +33,21 @@ export default function OptechPdfUploadModal({
   const [parseError, setParseError] = useState('');
   const [parsedData, setParsedData] = useState(null);
 
+  const defaultValidityDays = Math.max(1, parseInt(settings?.default_validity_days, 10) || 7);
+
   // Editable fields in preview
   const [customerName, setCustomerName] = useState('');
   const [customerGstin, setCustomerGstin] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [customerAddress, setCustomerAddress] = useState('');
   const [quotationNumber, setQuotationNumber] = useState('');
-  const [quotationDate, setQuotationDate] = useState(() => new Date().toISOString().split('T')[0]);
-  const [validityDate, setValidityDate] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 8);
-    return d.toISOString().split('T')[0];
-  });
+  const [quotationDate, setQuotationDate] = useState(() => getTodayYMD());
+  const [validityDate, setValidityDate] = useState(() => addDaysYMD(getTodayYMD(), defaultValidityDays));
+  const [notes, setNotes] = useState(() => syncValidityTextInTerms(settings?.default_terms || '', defaultValidityDays));
+  const [dateError, setDateError] = useState('');
   const [paymentTerms, setPaymentTerms] = useState('Cash');
   const [items, setItems] = useState([]);
-  const [paperFormat, setPaperFormat] = useState('A4');
+  const [paperFormat, setPaperFormat] = useState(settings?.default_paper_format || 'A4');
   const [isCreatingQuote, setIsCreatingQuote] = useState(false);
   const [activeAction, setActiveAction] = useState(null);
   const [statusMessage, setStatusMessage] = useState('');
@@ -50,22 +57,38 @@ export default function OptechPdfUploadModal({
   const generatedCacheRef = useRef(null);
   const conversionLockRef = useRef(false);
 
+  // Sync defaults from profile Settings whenever modal opens fresh
+  useEffect(() => {
+    if (isOpen && !parsedData) {
+      const todayYmd = getTodayYMD();
+      const nextValid = addDaysYMD(todayYmd, defaultValidityDays);
+      setQuotationDate(todayYmd);
+      setValidityDate(nextValid);
+      setNotes(syncValidityTextInTerms(settings?.default_terms || '', defaultValidityDays));
+      setDateError('');
+      if (settings?.default_paper_format) {
+        setPaperFormat(settings.default_paper_format);
+      }
+    }
+  }, [isOpen, defaultValidityDays, settings?.default_terms, settings?.default_paper_format]);
+
   if (!isOpen) return null;
 
   function resetAll() {
+    const todayYmd = getTodayYMD();
     setFile(null);
     setIsParsing(false);
     setParseError('');
+    setDateError('');
     setParsedData(null);
     setCustomerName('');
     setCustomerGstin('');
     setCustomerPhone('');
     setCustomerAddress('');
     setQuotationNumber('');
-    setQuotationDate(new Date().toISOString().split('T')[0]);
-    const d = new Date();
-    d.setDate(d.getDate() + 8);
-    setValidityDate(d.toISOString().split('T')[0]);
+    setQuotationDate(todayYmd);
+    setValidityDate(addDaysYMD(todayYmd, defaultValidityDays));
+    setNotes(syncValidityTextInTerms(settings?.default_terms || '', defaultValidityDays));
     setPaymentTerms('Cash');
     setItems([]);
     setIsCreatingQuote(false);
@@ -77,10 +100,58 @@ export default function OptechPdfUploadModal({
   }
 
   function handleSetValidityPreset(days) {
-    const base = quotationDate ? new Date(quotationDate) : new Date();
-    const d = isNaN(base.getTime()) ? new Date() : base;
-    d.setDate(d.getDate() + days);
-    setValidityDate(d.toISOString().split('T')[0]);
+    const todayYmd = getTodayYMD();
+    const quoteYmd = toYMDString(quotationDate) || todayYmd;
+    const baseYmd = quoteYmd >= todayYmd ? quoteYmd : todayYmd;
+    if (quoteYmd < todayYmd) {
+      setQuotationDate(todayYmd);
+    }
+    const nextValid = addDaysYMD(baseYmd, days);
+    setValidityDate(nextValid);
+    setDateError('');
+    setNotes((prev) => syncValidityTextInTerms(prev || settings?.default_terms || '', days));
+  }
+
+  function handleQuotationDateChange(rawVal) {
+    const todayYmd = getTodayYMD();
+    const prevQuoteYmd = toYMDString(quotationDate) || todayYmd;
+    const currentSpanDays = computeValidityDays(prevQuoteYmd, validityDate, defaultValidityDays);
+    const nextQuoteYmd = toYMDString(rawVal) || rawVal;
+    setQuotationDate(nextQuoteYmd);
+
+    if (!nextQuoteYmd || nextQuoteYmd < todayYmd) {
+      setDateError(`Quotation Date cannot be earlier than today (${formatToDMY(todayYmd)}).`);
+      return;
+    }
+
+    setDateError('');
+    const currentValidYmd = toYMDString(validityDate);
+    if (!currentValidYmd || currentValidYmd < nextQuoteYmd) {
+      const nextValid = addDaysYMD(nextQuoteYmd, currentSpanDays);
+      setValidityDate(nextValid);
+      const nextDays = computeValidityDays(nextQuoteYmd, nextValid, defaultValidityDays);
+      setNotes((prev) => syncValidityTextInTerms(prev || settings?.default_terms || '', nextDays));
+    } else {
+      const nextDays = computeValidityDays(nextQuoteYmd, currentValidYmd, defaultValidityDays);
+      setNotes((prev) => syncValidityTextInTerms(prev || settings?.default_terms || '', nextDays));
+    }
+  }
+
+  function handleValidityDateChange(rawVal) {
+    const todayYmd = getTodayYMD();
+    const quoteYmd = toYMDString(quotationDate) || todayYmd;
+    const minAllowed = quoteYmd > todayYmd ? quoteYmd : todayYmd;
+    const nextValidYmd = toYMDString(rawVal) || rawVal;
+    setValidityDate(nextValidYmd);
+
+    if (!nextValidYmd || nextValidYmd < minAllowed) {
+      setDateError(`Valid Until Date cannot be earlier than ${formatToDMY(minAllowed)}.`);
+      return;
+    }
+
+    setDateError('');
+    const nextDays = computeValidityDays(quoteYmd, nextValidYmd, defaultValidityDays);
+    setNotes((prev) => syncValidityTextInTerms(prev || settings?.default_terms || '', nextDays));
   }
 
   function handleFileSelected(e) {
@@ -115,14 +186,15 @@ export default function OptechPdfUploadModal({
         setCustomerAddress(res.customer?.address || '');
         setQuotationNumber(res.quotationNumber || res.referenceNo || res.estimateNumber || '');
         setPaymentTerms(res.paymentTerms || 'Cash');
-        if (res.quotationDate) setQuotationDate(res.quotationDate);
-        if (res.quotationDate) {
-          const qd = new Date(res.quotationDate);
-          if (!isNaN(qd.getTime())) {
-            qd.setDate(qd.getDate() + 8);
-            setValidityDate(qd.toISOString().split('T')[0]);
-          }
-        }
+        const todayYmd = getTodayYMD();
+        const parsedIssueYmd = toYMDString(res.quotationDate);
+        // Never allow converted quote dates to remain stuck in a past month/day before today
+        const effectiveIssueYmd = (parsedIssueYmd && parsedIssueYmd >= todayYmd) ? parsedIssueYmd : todayYmd;
+        const effectiveValidYmd = addDaysYMD(effectiveIssueYmd, defaultValidityDays);
+        setQuotationDate(effectiveIssueYmd);
+        setValidityDate(effectiveValidYmd);
+        setNotes(syncValidityTextInTerms(settings?.default_terms || '', defaultValidityDays));
+        setDateError('');
         setItems(res.items || []);
       } else {
         setParseError(res.error || 'Could not parse quotation items from this PDF.');
@@ -198,15 +270,6 @@ export default function OptechPdfUploadModal({
     return digits;
   }
 
-  function computeValidityDays(issueDateStr, validDateStr) {
-    const startMs = Date.parse(issueDateStr);
-    const endMs = Date.parse(validDateStr);
-    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
-      return Math.max(1, Math.round((endMs - startMs) / 86400000));
-    }
-    return 8;
-  }
-
   async function handleConvert(action = 'download') {
     if (conversionLockRef.current || isCreatingQuote || activeAction) return;
 
@@ -235,15 +298,33 @@ export default function OptechPdfUploadModal({
       return;
     }
 
+    const todayYmd = getTodayYMD();
+    const issueDate = toYMDString(quotationDate) || todayYmd;
+    const validUntilYmd = toYMDString(validityDate);
+    if (issueDate < todayYmd) {
+      const msg = `Quotation Date cannot be earlier than today (${formatToDMY(todayYmd)}).`;
+      setDateError(msg);
+      setParseError(msg);
+      return;
+    }
+    if (!validUntilYmd || validUntilYmd < todayYmd || validUntilYmd < issueDate) {
+      const minRef = issueDate > todayYmd ? issueDate : todayYmd;
+      const msg = `Valid Until Date cannot be earlier than ${formatToDMY(minRef)}.`;
+      setDateError(msg);
+      setParseError(msg);
+      return;
+    }
+
     const resolvedSourceFilename = String(file?.name || parsedData?.filename || '').trim();
-    const issueDate = quotationDate || new Date().toISOString().split('T')[0];
-    const resolvedValidityDays = computeValidityDays(issueDate, validityDate);
+    const resolvedValidityDays = computeValidityDays(issueDate, validUntilYmd, defaultValidityDays);
+    const syncedNotes = syncValidityTextInTerms(notes || settings?.default_terms || '', resolvedValidityDays);
 
     try {
       conversionLockRef.current = true;
       setIsCreatingQuote(true);
       setActiveAction(action);
       setParseError('');
+      setDateError('');
       setActionSuccess('');
       setStatusMessage('Validating quote data...');
 
@@ -255,7 +336,7 @@ export default function OptechPdfUploadModal({
         customer_gstin: customerGstin.trim(),
         reference_no: parsedData?.referenceNo || parsedData?.estimateNumber || '',
         payment_terms: (paymentTerms || '').trim() || 'Cash',
-        validity_date: validityDate,
+        validity_date: validUntilYmd,
         quotation_date: issueDate,
         rounded_off: roundOff,
         paper_format: paperFormat,
@@ -264,9 +345,7 @@ export default function OptechPdfUploadModal({
         gst_amount: Math.round(totalTaxAmount * 100) / 100,
         grand_total: Math.round(grandTotal * 100) / 100,
         is_tax_inclusive: false,
-        notes: (settings?.default_terms && !/7 days/i.test(settings.default_terms))
-          ? settings.default_terms
-          : DEFAULT_OFFICIAL_TERMS,
+        notes: syncedNotes,
         items: items.map(it => ({
           product_id: it.product_id || null,
           item_name: it.item_name,
@@ -388,6 +467,10 @@ export default function OptechPdfUploadModal({
   }
 
   function handleLoadIntoStudio() {
+    const todayYmd = getTodayYMD();
+    const issueDate = toYMDString(quotationDate) || todayYmd;
+    const validUntilYmd = toYMDString(validityDate) || addDaysYMD(issueDate, defaultValidityDays);
+    const resolvedDays = computeValidityDays(issueDate, validUntilYmd, defaultValidityDays);
     if (onApplyToStudio) {
       onApplyToStudio({
         customer: {
@@ -399,7 +482,9 @@ export default function OptechPdfUploadModal({
         quotation_number: quotationNumber,
         reference_no: parsedData?.referenceNo || quotationNumber || '',
         payment_terms: paymentTerms || 'Cash',
-        validity_date: validityDate,
+        quotation_date: issueDate,
+        validity_date: validUntilYmd,
+        notes: syncValidityTextInTerms(notes || settings?.default_terms || '', resolvedDays),
         is_tax_inclusive: false,
         subtotal: taxableSubtotal,
         gst_amount: totalTaxAmount,
@@ -421,6 +506,11 @@ export default function OptechPdfUploadModal({
     onClose();
     resetAll();
   }
+
+  const todayYmd = getTodayYMD();
+  const quoteYmd = toYMDString(quotationDate) || todayYmd;
+  const minValidDate = quoteYmd > todayYmd ? quoteYmd : todayYmd;
+  const effectiveValidityDays = computeValidityDays(quoteYmd, validityDate, defaultValidityDays);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto">
@@ -735,9 +825,9 @@ export default function OptechPdfUploadModal({
                     <div className="relative">
                       <input
                         type="date"
+                        min={todayYmd}
                         value={toYMDString(quotationDate)}
-                        onChange={e => setQuotationDate(e.target.value)}
-                        onClick={(e) => { try { e.target.showPicker(); } catch (err) {} }}
+                        onChange={e => handleQuotationDateChange(e.target.value)}
                         className="w-full px-3 py-2 pr-9 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00545C] font-mono font-medium text-slate-900 cursor-pointer"
                       />
                       <button
@@ -746,6 +836,8 @@ export default function OptechPdfUploadModal({
                           const input = e.currentTarget.previousElementSibling;
                           if (input && input.showPicker) {
                             try { input.showPicker(); } catch (err) { input.focus(); }
+                          } else if (input) {
+                            input.focus();
                           }
                         }}
                         className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#00545C] cursor-pointer p-0.5"
@@ -766,21 +858,27 @@ export default function OptechPdfUploadModal({
                         <button
                           type="button"
                           onClick={() => handleSetValidityPreset(7)}
-                          className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-white hover:bg-slate-200 text-slate-600 border border-slate-200 cursor-pointer"
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded border cursor-pointer ${
+                            effectiveValidityDays === 7 ? 'bg-[#00545C] text-white border-[#00545C]' : 'bg-white hover:bg-slate-200 text-slate-600 border-slate-200'
+                          }`}
                         >
                           +7D
                         </button>
                         <button
                           type="button"
                           onClick={() => handleSetValidityPreset(15)}
-                          className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-white hover:bg-slate-200 text-slate-600 border border-slate-200 cursor-pointer"
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded border cursor-pointer ${
+                            effectiveValidityDays === 15 ? 'bg-[#00545C] text-white border-[#00545C]' : 'bg-white hover:bg-slate-200 text-slate-600 border-slate-200'
+                          }`}
                         >
                           +15D
                         </button>
                         <button
                           type="button"
                           onClick={() => handleSetValidityPreset(30)}
-                          className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-white hover:bg-slate-200 text-slate-600 border border-slate-200 cursor-pointer"
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded border cursor-pointer ${
+                            effectiveValidityDays === 30 ? 'bg-[#00545C] text-white border-[#00545C]' : 'bg-white hover:bg-slate-200 text-slate-600 border-slate-200'
+                          }`}
                         >
                           +30D
                         </button>
@@ -789,10 +887,12 @@ export default function OptechPdfUploadModal({
                     <div className="relative">
                       <input
                         type="date"
+                        min={minValidDate}
                         value={toYMDString(validityDate)}
-                        onChange={e => setValidityDate(e.target.value)}
-                        onClick={(e) => { try { e.target.showPicker(); } catch (err) {} }}
-                        className="w-full px-3 py-2 pr-9 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00545C] font-mono font-medium text-slate-900 cursor-pointer"
+                        onChange={e => handleValidityDateChange(e.target.value)}
+                        className={`w-full px-3 py-2 pr-9 text-xs bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00545C] font-mono font-medium text-slate-900 cursor-pointer ${
+                          dateError ? 'border-rose-500 ring-1 ring-rose-500' : 'border-slate-300'
+                        }`}
                       />
                       <button
                         type="button"
@@ -800,6 +900,8 @@ export default function OptechPdfUploadModal({
                           const input = e.currentTarget.previousElementSibling;
                           if (input && input.showPicker) {
                             try { input.showPicker(); } catch (err) { input.focus(); }
+                          } else if (input) {
+                            input.focus();
                           }
                         }}
                         className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#00545C] cursor-pointer p-0.5"
@@ -808,9 +910,15 @@ export default function OptechPdfUploadModal({
                         <Calendar className="w-3.5 h-3.5" />
                       </button>
                     </div>
-                    <span className="text-[10px] text-slate-500 mt-1 block">
-                      Manual calendar selection or quick presets.
-                    </span>
+                    {dateError ? (
+                      <span className="text-[10px] text-rose-600 font-bold mt-1 block">
+                        {dateError}
+                      </span>
+                    ) : (
+                      <span className="text-[10px] text-[#00545C] font-semibold mt-1 block">
+                        Valid for {effectiveValidityDays} {effectiveValidityDays === 1 ? 'day' : 'days'} (Terms &amp; PDF synced automatically)
+                      </span>
+                    )}
                   </div>
 
                   {/* CASH / Credit Operations */}
@@ -872,6 +980,24 @@ export default function OptechPdfUploadModal({
                       className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00545C] text-slate-900"
                     />
                   </div>
+                </div>
+
+                {/* Live Synced PDF Terms & Conditions */}
+                <div className="pt-2 border-t border-amber-200/70">
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-bold text-slate-700">
+                      PDF Terms &amp; Conditions
+                    </label>
+                    <span className="text-[10px] font-bold text-[#00545C]">
+                      Validity auto-synced: {effectiveValidityDays} {effectiveValidityDays === 1 ? 'day' : 'days'}
+                    </span>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={notes}
+                    onChange={e => setNotes(e.target.value)}
+                    className="w-full px-3 py-2 text-[11px] font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00545C] text-slate-800"
+                  />
                 </div>
               </div>
 

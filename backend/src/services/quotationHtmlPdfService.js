@@ -4,7 +4,7 @@ const puppeteer = require('puppeteer');
 const QRCode = require('qrcode');
 const { numberToIndianWords, formatINR } = require('../utils/numberToWords');
 const { resolveUploadedFile } = require('../utils/storagePaths');
-const { formatToDMY } = require('../utils/dateHelper');
+const { formatToDMY, computeValidityDays, syncValidityTextInTerms, buildDefaultTermsText } = require('../utils/dateHelper');
 const { calculateQuotationFinancials } = require('../utils/quotationEngine');
 const { resolveQuotationQrSource } = require('./qrService');
 
@@ -225,8 +225,14 @@ function buildQuotationHtml({ quotation, settings, financials, logoDataUrl, qrDa
   const companyGstin = settings.company_gstin || '33AADFU6496M1ZJ';
 
   const quoteNo = quotation.quotation_number || 'UDQ-2026-0001';
+  const defaultDays = Math.max(1, parseInt(settings.default_validity_days, 10) || 7);
   const quoteDate = formatToDMY(quotation.quotation_date) || formatToDMY(new Date());
-  const validDate = formatToDMY(quotation.validity_date, quotation.quotation_date, 15);
+  const validDate = formatToDMY(quotation.validity_date, quotation.quotation_date, defaultDays);
+  const effectiveValidDays = computeValidityDays(
+    quotation.quotation_date || new Date(),
+    quotation.validity_date || validDate,
+    quotation.validity_days || defaultDays
+  );
   const termsText = (quotation.payment_terms || 'CASH').trim().toUpperCase();
   const isCredit = /credit/i.test(termsText);
 
@@ -252,15 +258,14 @@ function buildQuotationHtml({ quotation, settings, financials, logoDataUrl, qrDa
   const useCustomNotes =
     rawNotes.length > 0 &&
     !/auto-generated|test_msg|^Optech Quote\s*#|^Converted from Optech/i.test(rawNotes);
-  const defaultTermsLines = [
-    '1. Quotation valid for 15 days from date of issue.',
-    '2. Goods once sold will not be taken back or exchanged.',
-    '3. 100% payment on delivery / as per agreed terms.',
-    '4. Subject to Perundurai jurisdiction only.'
-  ];
-  const termsLines = useCustomNotes
-    ? rawNotes.split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(0, 5)
-    : defaultTermsLines;
+  const syncedTermsSource = useCustomNotes
+    ? syncValidityTextInTerms(rawNotes, effectiveValidDays)
+    : buildDefaultTermsText(effectiveValidDays);
+  const termsLines = syncedTermsSource
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(Boolean)
+    .slice(0, 5);
 
   const items = financials.items || [];
   const taxSlabs = financials.taxSlabs || [];

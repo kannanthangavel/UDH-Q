@@ -95,3 +95,50 @@ export function formatToDMY(dateInput, fallbackBaseDate = null, defaultDaysOffse
 
   return str;
 }
+
+export function getTodayYMD() {
+  return toYMDString(new Date());
+}
+
+export function addDaysYMD(baseDateInput, days = 7) {
+  const base = parseDateAny(baseDateInput) || new Date();
+  const next = new Date(base.getFullYear(), base.getMonth(), base.getDate() + (parseInt(days, 10) || 0));
+  return toYMDString(next);
+}
+
+export function computeValidityDays(startInput, endInput, fallbackDays = 7) {
+  const start = parseDateAny(startInput);
+  const end = parseDateAny(endInput);
+  if (start && end && !isNaN(start.getTime()) && !isNaN(end.getTime())) {
+    const startUtc = Date.UTC(start.getFullYear(), start.getMonth(), start.getDate());
+    const endUtc = Date.UTC(end.getFullYear(), end.getMonth(), end.getDate());
+    const diff = Math.round((endUtc - startUtc) / 86400000);
+    if (diff >= 0) return diff;
+  }
+  return Math.max(1, parseInt(fallbackDays, 10) || 7);
+}
+
+export function buildDefaultTermsText(validDays = 7) {
+  const daysNum = Math.max(0, parseInt(validDays, 10) || 0);
+  const unit = daysNum === 1 ? 'day' : 'days';
+  return [
+    `1. Quotation valid for ${daysNum} ${unit} from date of issue.`,
+    '2. Goods once sold will not be taken back or exchanged.',
+    '3. 100% payment on delivery / as per agreed terms.',
+    '4. Subject to Perundurai jurisdiction only.'
+  ].join('\n');
+}
+
+export function syncValidityTextInTerms(termsText, validDays = 7) {
+  const daysNum = Math.max(0, parseInt(validDays, 10) || 0);
+  const unit = daysNum === 1 ? 'day' : 'days';
+  const raw = String(termsText || '').trim();
+  if (!raw) {
+    return buildDefaultTermsText(daysNum);
+  }
+  const validityPattern = /(\b(?:valid(?:\s+only)?\s+for|validity\s*(?:of|:)?)\s*)\d+\s*days?\b/gi;
+  if (validityPattern.test(raw)) {
+    return raw.replace(validityPattern, `$1${daysNum} ${unit}`);
+  }
+  return raw;
+}

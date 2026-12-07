@@ -15,7 +15,14 @@ import OptechPdfUploadModal from '../components/OptechPdfUploadModal';
 import ThemedConfirmDialog from '../components/ThemedConfirmDialog';
 import { numberToIndianWords } from '../utils/numberToWords';
 import { calculateQuotationFinancials } from '../utils/quotationEngine';
-import { toYMDString } from '../utils/dateHelper';
+import {
+  toYMDString,
+  getTodayYMD,
+  addDaysYMD,
+  computeValidityDays,
+  syncValidityTextInTerms,
+  formatToDMY
+} from '../utils/dateHelper';
 
 const COMMON_UNITS = ['Nos', 'Ltr', 'Kg', 'Box', 'Bag', 'Can', 'Set', 'Drum', 'Roll', 'Meter', 'Pkt', 'Tin'];
 
@@ -55,20 +62,85 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
   const [activeDropdownIndex, setActiveDropdownIndex] = useState(-1);
 
   // Quotation Meta
-  const [quotationDate, setQuotationDate] = useState(() => new Date().toISOString().split('T')[0]);
-  const [validityDate, setValidityDate] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + (parseInt(settings?.default_validity_days) || 7));
-    return d.toISOString().split('T')[0];
-  });
+  const defaultValidityDays = Math.max(1, parseInt(settings?.default_validity_days, 10) || 7);
+  const [quotationDate, setQuotationDate] = useState(() => getTodayYMD());
+  const [validityDate, setValidityDate] = useState(() => addDaysYMD(getTodayYMD(), defaultValidityDays));
   const [paperFormat, setPaperFormat] = useState(settings?.default_paper_format || 'A4'); // 'A4' | 'A5'
-  const [notes, setNotes] = useState(settings?.default_terms || '');
+  const [notes, setNotes] = useState(() => syncValidityTextInTerms(settings?.default_terms || '', defaultValidityDays));
+  const [dateError, setDateError] = useState('');
+  const dateManuallyEditedRef = useRef(false);
+
+  // Sync default validity & terms when user Settings finish loading (only on fresh untouched quote)
+  useEffect(() => {
+    if (!editingQuote && !dateManuallyEditedRef.current && settings) {
+      const todayYmd = getTodayYMD();
+      const targetDays = Math.max(1, parseInt(settings?.default_validity_days, 10) || 7);
+      const quoteYmd = toYMDString(quotationDate) || todayYmd;
+      setValidityDate(addDaysYMD(quoteYmd, targetDays));
+      setNotes(syncValidityTextInTerms(settings?.default_terms || '', targetDays));
+      if (settings?.default_paper_format) {
+        setPaperFormat(settings.default_paper_format);
+      }
+    }
+  }, [settings?.default_validity_days, settings?.default_terms, settings?.default_paper_format, editingQuote]);
 
   function handleSetValidityPreset(days) {
-    const base = quotationDate ? new Date(quotationDate) : new Date();
-    const d = isNaN(base.getTime()) ? new Date() : base;
-    d.setDate(d.getDate() + days);
-    setValidityDate(d.toISOString().split('T')[0]);
+    dateManuallyEditedRef.current = true;
+    const todayYmd = getTodayYMD();
+    const quoteYmd = toYMDString(quotationDate) || todayYmd;
+    const baseYmd = (!editingQuote && quoteYmd < todayYmd) ? todayYmd : quoteYmd;
+    if (!editingQuote && quoteYmd < todayYmd) {
+      setQuotationDate(todayYmd);
+    }
+    const nextValid = addDaysYMD(baseYmd, days);
+    setValidityDate(nextValid);
+    setDateError('');
+    setNotes((prev) => syncValidityTextInTerms(prev || settings?.default_terms || '', days));
+  }
+
+  function handleQuotationDateChange(rawVal) {
+    dateManuallyEditedRef.current = true;
+    const todayYmd = getTodayYMD();
+    const prevQuoteYmd = toYMDString(quotationDate) || todayYmd;
+    const currentSpanDays = computeValidityDays(prevQuoteYmd, validityDate, defaultValidityDays);
+    const nextQuoteYmd = toYMDString(rawVal) || rawVal;
+    setQuotationDate(nextQuoteYmd);
+
+    if (!editingQuote && (!nextQuoteYmd || nextQuoteYmd < todayYmd)) {
+      setDateError(`Quotation Date cannot be earlier than today (${formatToDMY(todayYmd)}).`);
+      return;
+    }
+
+    setDateError('');
+    const currentValidYmd = toYMDString(validityDate);
+    const minValidTarget = editingQuote ? nextQuoteYmd : (nextQuoteYmd > todayYmd ? nextQuoteYmd : todayYmd);
+    if (!currentValidYmd || currentValidYmd < minValidTarget) {
+      const nextValid = addDaysYMD(minValidTarget, currentSpanDays);
+      setValidityDate(nextValid);
+      const nextDays = computeValidityDays(nextQuoteYmd, nextValid, defaultValidityDays);
+      setNotes((prev) => syncValidityTextInTerms(prev || settings?.default_terms || '', nextDays));
+    } else {
+      const nextDays = computeValidityDays(nextQuoteYmd, currentValidYmd, defaultValidityDays);
+      setNotes((prev) => syncValidityTextInTerms(prev || settings?.default_terms || '', nextDays));
+    }
+  }
+
+  function handleValidityDateChange(rawVal) {
+    dateManuallyEditedRef.current = true;
+    const todayYmd = getTodayYMD();
+    const quoteYmd = toYMDString(quotationDate) || todayYmd;
+    const minAllowed = !editingQuote ? (quoteYmd > todayYmd ? quoteYmd : todayYmd) : quoteYmd;
+    const nextValidYmd = toYMDString(rawVal) || rawVal;
+    setValidityDate(nextValidYmd);
+
+    if (!nextValidYmd || nextValidYmd < minAllowed) {
+      setDateError(`Validity Until Date cannot be earlier than ${formatToDMY(minAllowed)}.`);
+      return;
+    }
+
+    setDateError('');
+    const nextDays = computeValidityDays(quoteYmd, nextValidYmd, defaultValidityDays);
+    setNotes((prev) => syncValidityTextInTerms(prev || settings?.default_terms || '', nextDays));
   }
 
   // Line Items in Quotation Studio
@@ -411,6 +483,17 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
     if (gstin) setCustomerGstin(gstin);
     if (refNo) setReferenceNo(refNo);
     if (terms) setPaymentTerms(terms);
+    if (data.quotation_date) {
+      dateManuallyEditedRef.current = true;
+      setQuotationDate(toYMDString(data.quotation_date));
+    }
+    if (data.validity_date) {
+      dateManuallyEditedRef.current = true;
+      setValidityDate(toYMDString(data.validity_date));
+    }
+    if (data.notes) {
+      setNotes(data.notes);
+    }
     if (data.is_tax_inclusive !== undefined) {
       setIsTaxInclusive(Boolean(data.is_tax_inclusive));
     }
@@ -750,6 +833,12 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
     setDiscountPercent(0);
     setDiscountAmountManual('');
     setDeliveryCharges('');
+    const todayYmd = getTodayYMD();
+    dateManuallyEditedRef.current = false;
+    setQuotationDate(todayYmd);
+    setValidityDate(addDaysYMD(todayYmd, defaultValidityDays));
+    setNotes(syncValidityTextInTerms(settings?.default_terms || '', defaultValidityDays));
+    setDateError('');
     setCreatedQuotation(null);
     showToast('✓ Quotation studio cleared');
   }
@@ -785,10 +874,31 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
       return;
     }
 
+    const todayYmd = getTodayYMD();
+    const quoteYmd = toYMDString(quotationDate) || todayYmd;
+    const validYmd = toYMDString(validityDate);
+    if (!editingQuote && quoteYmd < todayYmd) {
+      const msg = `Quotation Date cannot be earlier than today (${formatToDMY(todayYmd)}).`;
+      setDateError(msg);
+      showToast(msg, true);
+      return;
+    }
+    const minValidAllowed = !editingQuote ? (quoteYmd > todayYmd ? quoteYmd : todayYmd) : quoteYmd;
+    if (!validYmd || validYmd < minValidAllowed) {
+      const msg = `Validity Until Date cannot be earlier than ${formatToDMY(minValidAllowed)}.`;
+      setDateError(msg);
+      showToast(msg, true);
+      return;
+    }
+
+    const resolvedDays = computeValidityDays(quoteYmd, validYmd, defaultValidityDays);
+    const syncedNotes = syncValidityTextInTerms(notes.trim() || settings?.default_terms || '', resolvedDays);
+
     try {
       setIsSubmitting(true);
       setCustomerError('');
       setItemsError('');
+      setDateError('');
 
       const payload = {
         customer_id: selectedCustomerId,
@@ -821,8 +931,9 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
         gst_rate: gstRateVal,
         delivery_charges: deliveryVal,
         paper_format: paperFormat,
-        validity_date: validityDate,
-        notes: notes.trim(),
+        quotation_date: quoteYmd,
+        validity_date: validYmd,
+        notes: syncedNotes,
         status: 'Created'
       };
 
@@ -905,6 +1016,11 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
     }
     return true;
   });
+
+  const todayYmd = getTodayYMD();
+  const quoteYmd = toYMDString(quotationDate) || todayYmd;
+  const minValidDate = !editingQuote ? (quoteYmd > todayYmd ? quoteYmd : todayYmd) : quoteYmd;
+  const effectiveValidDays = computeValidityDays(quoteYmd, validityDate, defaultValidityDays);
 
   return (
     <div className="space-y-6 pb-24">
@@ -1266,9 +1382,9 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
               <input
                 type="date"
                 required
+                min={editingQuote ? undefined : todayYmd}
                 value={toYMDString(quotationDate)}
-                onChange={(e) => setQuotationDate(e.target.value)}
-                onClick={(e) => { try { e.target.showPicker(); } catch (err) {} }}
+                onChange={(e) => handleQuotationDateChange(e.target.value)}
                 className="w-full px-3 py-2 pr-9 bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#00545C]/20 focus:border-[#00545C] cursor-pointer font-medium text-slate-800"
               />
               <button
@@ -1277,6 +1393,8 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
                   const input = e.currentTarget.previousElementSibling;
                   if (input && input.showPicker) {
                     try { input.showPicker(); } catch (err) { input.focus(); }
+                  } else if (input) {
+                    input.focus();
                   }
                 }}
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#00545C] cursor-pointer p-0.5"
@@ -1296,21 +1414,27 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
                 <button
                   type="button"
                   onClick={() => handleSetValidityPreset(7)}
-                  className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200 cursor-pointer"
+                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded border cursor-pointer ${
+                    effectiveValidDays === 7 ? 'bg-[#00545C] text-white border-[#00545C]' : 'bg-slate-100 hover:bg-slate-200 text-slate-600 border-slate-200'
+                  }`}
                 >
                   +7D
                 </button>
                 <button
                   type="button"
                   onClick={() => handleSetValidityPreset(15)}
-                  className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200 cursor-pointer"
+                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded border cursor-pointer ${
+                    effectiveValidDays === 15 ? 'bg-[#00545C] text-white border-[#00545C]' : 'bg-slate-100 hover:bg-slate-200 text-slate-600 border-slate-200'
+                  }`}
                 >
                   +15D
                 </button>
                 <button
                   type="button"
                   onClick={() => handleSetValidityPreset(30)}
-                  className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200 cursor-pointer"
+                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded border cursor-pointer ${
+                    effectiveValidDays === 30 ? 'bg-[#00545C] text-white border-[#00545C]' : 'bg-slate-100 hover:bg-slate-200 text-slate-600 border-slate-200'
+                  }`}
                 >
                   +30D
                 </button>
@@ -1320,10 +1444,12 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
               <input
                 type="date"
                 required
+                min={minValidDate}
                 value={toYMDString(validityDate)}
-                onChange={(e) => setValidityDate(e.target.value)}
-                onClick={(e) => { try { e.target.showPicker(); } catch (err) {} }}
-                className="w-full px-3 py-2 pr-9 bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#00545C]/20 focus:border-[#00545C] cursor-pointer font-medium text-slate-800"
+                onChange={(e) => handleValidityDateChange(e.target.value)}
+                className={`w-full px-3 py-2 pr-9 bg-white border rounded-xl focus:outline-none focus:ring-2 focus:ring-[#00545C]/20 focus:border-[#00545C] cursor-pointer font-medium text-slate-800 ${
+                  dateError ? 'border-rose-500 ring-1 ring-rose-500' : 'border-slate-300'
+                }`}
               />
               <button
                 type="button"
@@ -1331,6 +1457,8 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
                   const input = e.currentTarget.previousElementSibling;
                   if (input && input.showPicker) {
                     try { input.showPicker(); } catch (err) { input.focus(); }
+                  } else if (input) {
+                    input.focus();
                   }
                 }}
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#00545C] cursor-pointer p-0.5"
@@ -1339,6 +1467,13 @@ export default function CreateQuotation({ setActivePage, initialCustomer, import
                 <Calendar className="w-4 h-4" />
               </button>
             </div>
+            {dateError ? (
+              <p className="text-[11px] font-bold text-rose-600 mt-1">{dateError}</p>
+            ) : (
+              <p className="text-[10px] font-semibold text-[#00545C] mt-1">
+                Valid for {effectiveValidDays} {effectiveValidDays === 1 ? 'day' : 'days'} (Terms &amp; PDF updated automatically)
+              </p>
+            )}
           </div>
 
           <div>

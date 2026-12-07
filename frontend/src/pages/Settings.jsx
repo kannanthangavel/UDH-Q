@@ -6,6 +6,7 @@ import {
 import { api, getUploadUrl } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useSync } from '../context/SyncContext';
+import { syncValidityTextInTerms } from '../utils/dateHelper';
 
 export default function Settings() {
   const { user, isAdmin, settings: authSettings, refreshSettings, updateLocalSettings, updateUser, changePassword } = useAuth();
@@ -108,6 +109,17 @@ export default function Settings() {
 
   function handleInputChange(e) {
     const { name, value } = e.target;
+    if (name === 'default_validity_days') {
+      const parsedDays = parseInt(value, 10);
+      setFormData(prev => ({
+        ...prev,
+        [name]: value,
+        ...(Number.isFinite(parsedDays) && parsedDays > 0
+          ? { default_terms: syncValidityTextInTerms(prev.default_terms, parsedDays) }
+          : {})
+      }));
+      return;
+    }
     setFormData(prev => ({ ...prev, [name]: value }));
   }
 

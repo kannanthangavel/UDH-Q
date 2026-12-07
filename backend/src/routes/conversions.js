@@ -5,26 +5,40 @@ const { requireAuth } = require('../middleware/auth');
 const { generateQuotationPdf } = require('../services/pdfService');
 const { getQuotationPdfFilename } = require('../utils/filenameHelper');
 const { calculateQuotationFinancials } = require('../utils/quotationEngine');
+const { getTodayYMD, addDaysYMD, toYMDString, computeValidityDays, syncValidityTextInTerms, formatToDMY } = require('../utils/dateHelper');
 const { getOrComputePdf, invalidateCachedPdfPrefix } = require('../services/pdfCacheService');
 const { readStoredFile } = require('../services/cloudFileService');
 const { publishSyncEvent } = require('../services/syncService');
 
 router.use(requireAuth);
 
-function computeConversionPayload(body = {}) {
+function getUserConversionDefaults(userId) {
+  const settingsRows = db.prepare('SELECT key, value FROM settings').all();
+  const settings = {};
+  settingsRows.forEach((r) => { settings[r.key] = r.value; });
+  const userRows = db.prepare('SELECT key, value FROM user_settings WHERE user_id = ?').all(userId);
+  userRows.forEach((r) => { settings[r.key] = r.value; });
+  return {
+    defaultDays: Math.max(1, parseInt(settings.default_validity_days, 10) || 7),
+    defaultTerms: (settings.default_terms || '').trim()
+  };
+}
+
+function computeConversionPayload(body = {}, userId = null) {
   const {
     source_type = 'optech_pdf',
     source_filename = '',
     source_hash = '',
     optech_quote_no = '',
     optech_date = '',
+    quotation_date = '',
     quotation_number = '',
     customer_name = 'Walk-in Customer',
     customer_phone = '',
     customer_address = '',
     customer_gstin = '',
     payment_terms = 'Cash',
-    validity_days = 7,
+    validity_days,
     validity_date = '',
     items = [],
     discount_percent = 0,
@@ -34,8 +48,22 @@ function computeConversionPayload(body = {}) {
     paper_format = 'A4',
     action_taken = 'download',
     origin_screen = 'optech_modal',
-    source_file_id = null
+    notes = ''
   } = body;
+
+  const { defaultDays, defaultTerms } = userId
+    ? getUserConversionDefaults(userId)
+    : { defaultDays: 7, defaultTerms: '' };
+
+  const serverToday = getTodayYMD();
+  const issueDateInput = quotation_date || optech_date || serverToday;
+  const issueDateYmd = toYMDString(issueDateInput) || serverToday;
+
+  if (quotation_date && toYMDString(quotation_date) < serverToday) {
+    const err = new Error(`Quotation Date cannot be in the past (before ${formatToDMY(serverToday)}).`);
+    err.status = 400;
+    throw err;
+  }
 
   const normalizedItems = Array.isArray(items)
     ? items.map((it) => {
@@ -65,15 +93,32 @@ function computeConversionPayload(body = {}) {
   });
 
   const displayQuoteNo = (quotation_number || optech_quote_no || '').trim() || `CONV-${Date.now().toString().slice(-8)}`;
-  const validDaysNum = Math.max(1, parseInt(validity_days, 10) || 7);
-  const resolvedValidUntil = validity_date || new Date(Date.now() + validDaysNum * 86400000).toISOString().split('T')[0];
+  const fallbackDays = Math.max(1, parseInt(validity_days, 10) || defaultDays);
+  const resolvedValidUntil = validity_date
+    ? toYMDString(validity_date)
+    : addDaysYMD(issueDateYmd >= serverToday ? issueDateYmd : serverToday, fallbackDays);
+
+  if (!resolvedValidUntil) {
+    const err = new Error('Invalid Valid Until Date provided.');
+    err.status = 400;
+    throw err;
+  }
+  const effectiveStartForValid = issueDateYmd >= serverToday ? issueDateYmd : serverToday;
+  if (validity_date && (resolvedValidUntil < serverToday || resolvedValidUntil < effectiveStartForValid)) {
+    const err = new Error(`Valid Until Date cannot be earlier than Quotation Date or today (${formatToDMY(effectiveStartForValid)}).`);
+    err.status = 400;
+    throw err;
+  }
+
+  const validDaysNum = computeValidityDays(issueDateYmd, resolvedValidUntil, fallbackDays);
+  const resolvedNotes = syncValidityTextInTerms(String(notes || defaultTerms || '').trim(), validDaysNum);
 
   return {
     source_type,
     source_filename: String(source_filename || ''),
     source_hash: String(source_hash || ''),
     optech_quote_no: String(optech_quote_no || displayQuoteNo),
-    optech_date: String(optech_date || new Date().toISOString().split('T')[0]),
+    optech_date: issueDateYmd,
     quotation_number: displayQuoteNo,
     customer_name: String(customer_name || 'Walk-in Customer').trim(),
     customer_phone: String(customer_phone || '').trim(),
@@ -82,6 +127,7 @@ function computeConversionPayload(body = {}) {
     terms_mode: String(payment_terms || 'Cash').trim(),
     validity_days: validDaysNum,
     valid_until: resolvedValidUntil,
+    notes: resolvedNotes,
     items: normalizedItems,
     items_json: JSON.stringify(normalizedItems),
     item_count: normalizedItems.length,
@@ -146,7 +192,12 @@ router.post('/', (req, res) => {
     return res.status(400).json({ error: 'At least one item is required to convert a PDF quotation.' });
   }
 
-  const payload = computeConversionPayload(req.body);
+  let payload;
+  try {
+    payload = computeConversionPayload(req.body, userId);
+  } catch (validationErr) {
+    return res.status(validationErr.status || 400).json({ error: validationErr.message });
+  }
 
   // Deduplicate rapid repeated clicks on the exact same converted quote for the same user (within 10 minutes)
   let conversionId = null;
@@ -166,7 +217,7 @@ router.post('/', (req, res) => {
     db.prepare(`
       UPDATE pdf_conversions
       SET customer_phone = ?, customer_address = ?, customer_gstin = ?, terms_mode = ?,
-          validity_days = ?, valid_until = ?, items_json = ?, item_count = ?,
+          optech_date = ?, validity_days = ?, valid_until = ?, notes = ?, items_json = ?, item_count = ?,
           subtotal = ?, gst_amount = ?, total_amount = ?, is_tax_inclusive = ?,
           action_taken = ?, paper_format = ?,
           source_file_id = COALESCE(?, source_file_id),
@@ -178,8 +229,10 @@ router.post('/', (req, res) => {
       payload.customer_address,
       payload.customer_gstin,
       payload.terms_mode,
+      payload.optech_date,
       payload.validity_days,
       payload.valid_until,
+      payload.notes,
       payload.items_json,
       payload.item_count,
       payload.subtotal,
@@ -197,10 +250,10 @@ router.post('/', (req, res) => {
       INSERT INTO pdf_conversions (
         user_id, source_type, source_filename, source_hash, source_file_id, optech_quote_no, optech_date,
         quotation_number, customer_name, customer_phone, customer_address, customer_gstin,
-        terms_mode, validity_days, valid_until, items_json, item_count,
+        terms_mode, validity_days, valid_until, notes, items_json, item_count,
         subtotal, gst_amount, total_amount, is_tax_inclusive,
         action_taken, origin_screen, paper_format, version
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
     `).run(
       userId,
       payload.source_type,
@@ -217,6 +270,7 @@ router.post('/', (req, res) => {
       payload.terms_mode,
       payload.validity_days,
       payload.valid_until,
+      payload.notes,
       payload.items_json,
       payload.item_count,
       payload.subtotal,
@@ -320,6 +374,8 @@ router.get('/:id/pdf', async (req, res) => {
       payment_terms: row.terms_mode || 'Cash',
       quotation_date: row.optech_date || row.created_at.split('T')[0],
       validity_date: row.valid_until,
+      validity_days: row.validity_days,
+      notes: row.notes || '',
       is_tax_inclusive: row.is_tax_inclusive,
       subtotal: row.subtotal,
       gst_amount: row.gst_amount,

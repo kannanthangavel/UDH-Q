@@ -492,7 +492,13 @@ function initDb() {
   function addColumnIfMissing(table, col, colDef) {
     const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
     if (!cols.includes(col)) {
-      db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${colDef}`);
+      try {
+        db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${colDef}`);
+      } catch (err) {
+        if (!String(err.message || '').includes('duplicate column name')) {
+          throw err;
+        }
+      }
     }
   }
 
@@ -529,6 +535,7 @@ function initDb() {
   addColumnIfMissing('import_history', 'status', "TEXT DEFAULT 'completed'");
   addColumnIfMissing('pdf_conversions', 'source_file_id', 'INTEGER REFERENCES file_objects(id) ON DELETE SET NULL');
   addColumnIfMissing('pdf_conversions', 'version', 'INTEGER NOT NULL DEFAULT 1');
+  addColumnIfMissing('pdf_conversions', 'notes', 'TEXT');
   addColumnIfMissing('customer_receipts', 'user_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
   addColumnIfMissing('supplier_bills', 'user_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
 
