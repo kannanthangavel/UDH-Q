@@ -18,8 +18,7 @@ import {
 } from '../utils/dateHelper';
 import {
   buildOfficialWhatsAppMessage,
-  shouldPreOpenWhatsAppTab,
-  dispatchPdfViaShareMode
+  openWhatsAppWebChat
 } from '../utils/whatsappShareHelper';
 
 const DEFAULT_OFFICIAL_TERMS =
@@ -55,7 +54,6 @@ export default function OptechPdfUploadModal({
   const [paperFormat, setPaperFormat] = useState(settings?.default_paper_format || 'A4');
   const [isCreatingQuote, setIsCreatingQuote] = useState(false);
   const [activeAction, setActiveAction] = useState(null);
-  const [shareMode, setShareMode] = useState('copy');
   const [statusMessage, setStatusMessage] = useState('');
   const [actionSuccess, setActionSuccess] = useState('');
   const [fallbackWaUrl, setFallbackWaUrl] = useState('');
@@ -306,7 +304,7 @@ export default function OptechPdfUploadModal({
     }
 
     const cleanPhoneDigits = normalizePhone10(customerPhone);
-    if (action === 'share' && (shareMode === 'link' || waCloudConfiguredRef.current) && cleanPhoneDigits.length !== 10) {
+    if (action === 'share' && cleanPhoneDigits.length !== 10) {
       setParseError('Please enter a valid 10-digit Customer Phone / WhatsApp number before sharing.');
       return;
     }
@@ -336,9 +334,9 @@ export default function OptechPdfUploadModal({
     const resolvedValidityDays = computeValidityDays(issueDate, validUntilYmd, defaultValidityDays);
     const syncedNotes = syncValidityTextInTerms(notes || settings?.default_terms || '', resolvedValidityDays);
 
-    // Pre-open WhatsApp Web tab synchronously only in Share Link mode so popup blocker permits redirect
+    // Pre-open WhatsApp Web tab synchronously inside user click so browser popup blocker permits redirect
     let preOpenedWaTab = null;
-    if (action === 'share' && shouldPreOpenWhatsAppTab(waCloudConfiguredRef.current, shareMode)) {
+    if (action === 'share' && !waCloudConfiguredRef.current && typeof window !== 'undefined') {
       try {
         preOpenedWaTab = window.open('', '_blank');
         if (preOpenedWaTab && preOpenedWaTab.document) {
@@ -455,12 +453,8 @@ export default function OptechPdfUploadModal({
       }
 
       if (action === 'share') {
-        setStatusMessage(
-          shareMode === 'copy'
-            ? 'Preparing PDF copy & text for WhatsApp...'
-            : 'Preparing PDF & opening WhatsApp Web...'
-        );
-        if (waCloudConfiguredRef.current && shareMode === 'copy') {
+        setStatusMessage('Preparing PDF link & opening WhatsApp Web...');
+        if (waCloudConfiguredRef.current) {
           try {
             const sendRes = await api.sendWhatsAppPdf({
               conversionId: cached.conversionDoc.id,
@@ -473,24 +467,19 @@ export default function OptechPdfUploadModal({
             );
             return;
           } catch (cloudErr) {
-            console.warn('Cloud API dispatch failed, falling back:', cloudErr);
+            console.warn('Cloud API dispatch failed, falling back to WhatsApp Web:', cloudErr);
           }
         }
 
         const waMessage = buildOfficialWhatsAppMessage(cached.conversionDoc, { isConversionDoc: true });
-        const dispatchResult = await dispatchPdfViaShareMode({
-          mode: shareMode,
-          pdfBlob: cached.pdfBlob,
-          filename: cached.targetFilename,
+        api.markConversionShared(cached.conversionDoc.id).catch(() => {});
+
+        const dispatchResult = openWhatsAppWebChat({
           phone10Digits: cleanPhoneDigits,
           messageText: waMessage,
-          title: `Quotation ${cached.conversionDoc.quotation_number}`,
           preOpenedTab: preOpenedWaTab
         });
 
-        if (dispatchResult.outcome === 'shared_copy' || dispatchResult.outcome === 'shared_link') {
-          api.markConversionShared(cached.conversionDoc.id).catch(() => {});
-        }
         if (dispatchResult.fallbackWaUrl) {
           setFallbackWaUrl(dispatchResult.fallbackWaUrl);
         }
@@ -1280,43 +1269,14 @@ export default function OptechPdfUploadModal({
             )}
 
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                <div className="hidden md:flex items-center">
-                  <span className="font-semibold text-slate-700">{items.length} items</span>
-                  <span className="mx-1.5">•</span>
-                  <span>{paperFormat} PDF</span>
-                  <span className="mx-1.5">•</span>
-                  <span className="font-mono font-bold text-[#00545C]">
-                    ₹{grandTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  </span>
-                </div>
-
-                <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200" role="group" aria-label="WhatsApp Share Method">
-                  <button
-                    type="button"
-                    onClick={() => setShareMode('copy')}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
-                      shareMode === 'copy'
-                        ? 'bg-[#00545C] text-white shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                    title="Attach actual PDF file + text content (via Cloud API or OS Share Sheet)"
-                  >
-                    Send a Copy (Attach PDF)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShareMode('link')}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
-                      shareMode === 'link'
-                        ? 'bg-[#00545C] text-white shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                    title="Open WhatsApp Web chat with message + live clickable PDF link"
-                  >
-                    Share Link
-                  </button>
-                </div>
+              <div className="text-xs text-slate-500 hidden sm:block">
+                <span className="font-semibold text-slate-700">{items.length} items</span>
+                <span className="mx-1.5">•</span>
+                <span>{paperFormat} PDF</span>
+                <span className="mx-1.5">•</span>
+                <span className="font-mono font-bold text-[#00545C]">
+                  ₹{grandTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
               </div>
 
               <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2.5 sm:ml-auto w-full sm:w-auto">

@@ -96,79 +96,10 @@ export function buildWhatsAppWebChatUrl(phone10Digits, messageText) {
   return `https://web.whatsapp.com/send?phone=${recipient}&text=${encodeURIComponent(messageText || '')}`;
 }
 
-export function canUseNativeFileShare(pdfBlob, filename) {
-  if (typeof navigator === 'undefined' || typeof File === 'undefined') return false;
-  if (typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') return false;
-  try {
-    const pdfFile = new File([pdfBlob], filename || 'Quotation.pdf', { type: 'application/pdf' });
-    return Boolean(navigator.canShare({ files: [pdfFile] }));
-  } catch {
-    return false;
-  }
-}
-
-export function shouldPreOpenWhatsAppTab(waCloudConfigured, shareMode = 'copy') {
-  if (waCloudConfigured || shareMode !== 'link' || typeof window === 'undefined') return false;
-  return true;
-}
-
-export async function dispatchPdfViaShareMode({
-  mode = 'copy',
-  pdfBlob,
-  filename,
-  phone10Digits,
-  messageText,
-  title,
-  preOpenedTab = null
-}) {
+export function openWhatsAppWebChat({ phone10Digits, messageText, preOpenedTab = null }) {
   const cleanDigits = normalizeIndianPhone(phone10Digits);
   const waUrl = buildWhatsAppWebChatUrl(cleanDigits, messageText);
 
-  if (mode === 'copy') {
-    if (canUseNativeFileShare(pdfBlob, filename)) {
-      try {
-        const pdfFile = new File([pdfBlob], filename, { type: 'application/pdf' });
-        await navigator.share({
-          files: [pdfFile],
-          title: title || filename,
-          text: messageText || ''
-        });
-        return {
-          outcome: 'shared_copy',
-          waUrl: '',
-          fallbackWaUrl: '',
-          notice: `Shared PDF copy (${filename}) with message content directly via your device share sheet.`
-        };
-      } catch (err) {
-        if (err?.name === 'AbortError') {
-          return {
-            outcome: 'cancelled',
-            waUrl: '',
-            fallbackWaUrl: '',
-            notice: 'Share sheet cancelled — no separate PDF downloaded.'
-          };
-        }
-        if (err?.name === 'NotAllowedError') {
-          return {
-            outcome: 'gesture_expired',
-            needsRetryClick: true,
-            waUrl: '',
-            fallbackWaUrl: '',
-            notice: `PDF copy (${filename}) is ready! Click "Share with WhatsApp" once more to open Share Sheet with the PDF attached.`
-          };
-        }
-      }
-    }
-
-    return {
-      outcome: 'unsupported',
-      waUrl,
-      fallbackWaUrl: waUrl,
-      notice: `Your browser does not support native OS file sharing for PDFs directly into web.whatsapp.com. Click "Open WhatsApp Web" to send the live link, or configure Meta WhatsApp Cloud API in API Management to send attached PDFs automatically.`
-    };
-  }
-
-  // Share Link mode: open WhatsApp Web chat directly with message + live PDF link (no separate file download)
   let fallbackWaUrl = '';
   if (preOpenedTab && !preOpenedTab.closed) {
     try {
@@ -183,9 +114,8 @@ export async function dispatchPdfViaShareMode({
   }
 
   return {
-    outcome: 'shared_link',
     waUrl,
     fallbackWaUrl,
-    notice: `Opened WhatsApp Web chat for +91 ${cleanDigits} with quotation summary & live PDF link.`
+    notice: `Opened WhatsApp Web chat for +91 ${cleanDigits} with quotation summary and live PDF link.`
   };
 }
