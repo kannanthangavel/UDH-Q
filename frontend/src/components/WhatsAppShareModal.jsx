@@ -8,7 +8,7 @@ import {
   normalizeIndianPhone,
   buildOfficialWhatsAppMessage,
   shouldPreOpenWhatsAppTab,
-  dispatchPdfViaWhatsAppWeb
+  dispatchPdfViaShareMode
 } from '../utils/whatsappShareHelper';
 
 export { normalizeIndianPhone };
@@ -25,6 +25,7 @@ export default function WhatsAppShareModal({ quotation, onClose, onShared }) {
     : `/quotations/${quotation.id}/pdf?format=${pdfFormat}&download=true`;
 
   const [phone, setPhone] = useState(() => normalizeIndianPhone(quotation.customer_phone));
+  const [shareMode, setShareMode] = useState('copy');
   const [langTab, setLangTab] = useState('english');
   const [copied, setCopied] = useState(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
@@ -33,6 +34,7 @@ export default function WhatsAppShareModal({ quotation, onClose, onShared }) {
   const [errorMessage, setErrorMessage] = useState('');
   const [fallbackWaUrl, setFallbackWaUrl] = useState('');
   const waCloudConfiguredRef = useRef(false);
+  const preloadedPdfRef = useRef(null);
 
   const [message, setMessage] = useState(() =>
     buildOfficialWhatsAppMessage(quotation, { isConversionDoc, lang: 'english' })
@@ -55,6 +57,25 @@ export default function WhatsAppShareModal({ quotation, onClose, onShared }) {
     setMessage(buildOfficialWhatsAppMessage(quotation, { isConversionDoc, lang: langTab }));
   }, [quotation?.customer_phone, quotation?.id]);
 
+  // Pre-warm PDF blob on modal open so "Send a Copy" triggers OS Share Sheet within synchronous user gesture
+  useEffect(() => {
+    let active = true;
+    preloadedPdfRef.current = quotation?.preloadedPdfBlob?.size > 100
+      ? { blob: quotation.preloadedPdfBlob, filename: targetPdfFilename }
+      : null;
+
+    if (!preloadedPdfRef.current && quotation?.id) {
+      fetchBinaryPdfBlob(pdfApiPath)
+        .then(({ blob, filename }) => {
+          if (active && blob?.size > 100) {
+            preloadedPdfRef.current = { blob, filename: filename || targetPdfFilename };
+          }
+        })
+        .catch(() => {});
+    }
+    return () => { active = false; };
+  }, [quotation?.id, pdfApiPath]);
+
   const cleanDigits = normalizeIndianPhone(phone);
   const isValidPhone = cleanDigits.length === 10;
 
@@ -75,11 +96,16 @@ export default function WhatsAppShareModal({ quotation, onClose, onShared }) {
   }
 
   async function resolveVerifiedPdf() {
+    if (preloadedPdfRef.current?.blob?.size > 100) {
+      return preloadedPdfRef.current;
+    }
     if (quotation?.preloadedPdfBlob && quotation.preloadedPdfBlob.size > 100) {
       return { blob: quotation.preloadedPdfBlob, filename: targetPdfFilename };
     }
     const { blob, filename } = await fetchBinaryPdfBlob(pdfApiPath);
-    return { blob, filename: filename || targetPdfFilename };
+    const resolved = { blob, filename: filename || targetPdfFilename };
+    preloadedPdfRef.current = resolved;
+    return resolved;
   }
 
   async function handleShareWithWhatsApp() {
@@ -88,14 +114,18 @@ export default function WhatsAppShareModal({ quotation, onClose, onShared }) {
     setShareSuccessNotice('');
     setFallbackWaUrl('');
 
-    if (!isValidPhone) {
+    if (shareMode === 'link' && !isValidPhone) {
       setErrorMessage('Please enter a valid 10-digit Indian mobile number (e.g. 9842711223).');
       return;
     }
+    if (waCloudConfiguredRef.current && !isValidPhone) {
+      setErrorMessage('Please enter a valid 10-digit Indian mobile number for Cloud API delivery.');
+      return;
+    }
 
-    // Open WhatsApp Web tab synchronously inside user gesture so browser does not block it
+    // Open WhatsApp Web tab synchronously only in Share Link mode so popup blocker permits it
     let preOpenedTab = null;
-    if (shouldPreOpenWhatsAppTab(waCloudConfiguredRef.current)) {
+    if (shouldPreOpenWhatsAppTab(waCloudConfiguredRef.current, shareMode)) {
       try {
         preOpenedTab = window.open('', '_blank');
         if (preOpenedTab && preOpenedTab.document) {
@@ -110,7 +140,7 @@ export default function WhatsAppShareModal({ quotation, onClose, onShared }) {
 
     setIsSharingWhatsApp(true);
     try {
-      if (waCloudConfiguredRef.current) {
+      if (waCloudConfiguredRef.current && shareMode === 'copy') {
         try {
           const res = await api.sendWhatsAppPdf({
             ...(isConversionDoc ? { conversionId: quotation.id } : { quotationId: quotation.id }),
@@ -122,7 +152,7 @@ export default function WhatsAppShareModal({ quotation, onClose, onShared }) {
           if (onShared) onShared();
           return;
         } catch (cloudErr) {
-          console.warn('Cloud API fallback to WhatsApp Web:', cloudErr);
+          console.warn('Cloud API fallback:', cloudErr);
         }
       }
 
@@ -132,7 +162,8 @@ export default function WhatsAppShareModal({ quotation, onClose, onShared }) {
         ? message
         : `${message}\n\n📄 Download PDF:\n${pdfDownloadUrl}`;
 
-      const dispatchResult = await dispatchPdfViaWhatsAppWeb({
+      const dispatchResult = await dispatchPdfViaShareMode({
+        mode: shareMode,
         pdfBlob: blob,
         filename,
         phone10Digits: cleanDigits,
@@ -145,13 +176,15 @@ export default function WhatsAppShareModal({ quotation, onClose, onShared }) {
         setFallbackWaUrl(dispatchResult.fallbackWaUrl);
       }
 
-      const shareTask = isConversionDoc
-        ? api.markConversionShared(quotation.id)
-        : api.auditShare(quotation.id, 'whatsapp', `+91${cleanDigits}`);
-      shareTask.catch(() => {});
+      if (dispatchResult.outcome === 'shared_copy' || dispatchResult.outcome === 'shared_link') {
+        const shareTask = isConversionDoc
+          ? api.markConversionShared(quotation.id)
+          : api.auditShare(quotation.id, 'whatsapp', cleanDigits ? `+91${cleanDigits}` : 'share_sheet');
+        shareTask.catch(() => {});
+        if (onShared) onShared();
+      }
 
       setShareSuccessNotice(dispatchResult.notice);
-      if (onShared) onShared();
     } catch (err) {
       if (preOpenedTab && !preOpenedTab.closed) {
         try { preOpenedTab.close(); } catch {}
@@ -235,6 +268,37 @@ export default function WhatsAppShareModal({ quotation, onClose, onShared }) {
               )}
             </div>
           )}
+
+          {/* Share Option Selector (Adobe-style: Send a Copy vs Share Link) */}
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">
+              Share Method
+            </label>
+            <div className="grid grid-cols-2 gap-2 bg-slate-100 p-1 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setShareMode('copy')}
+                className={`py-2 px-3 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                  shareMode === 'copy'
+                    ? 'bg-[#00545C] text-white shadow-sm'
+                    : 'text-slate-700 hover:text-slate-900 hover:bg-slate-200/60'
+                }`}
+              >
+                Send a Copy (Attach PDF + Text)
+              </button>
+              <button
+                type="button"
+                onClick={() => setShareMode('link')}
+                className={`py-2 px-3 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                  shareMode === 'link'
+                    ? 'bg-[#00545C] text-white shadow-sm'
+                    : 'text-slate-700 hover:text-slate-900 hover:bg-slate-200/60'
+                }`}
+              >
+                Share Link (WhatsApp Web)
+              </button>
+            </div>
+          </div>
 
           {/* Recipient Phone */}
           <div>
@@ -328,7 +392,15 @@ export default function WhatsAppShareModal({ quotation, onClose, onShared }) {
           <div className="bg-slate-50 px-3.5 py-2.5 rounded-xl border border-slate-200 flex items-center space-x-2 text-[11px] text-slate-600">
             <FileText className="w-4 h-4 text-[#00545C] flex-shrink-0" />
             <span>
-              Clicking <strong>Share with WhatsApp</strong> downloads <strong className="font-mono">{targetPdfFilename}</strong> and opens WhatsApp Web chat for <strong className="font-mono">{isValidPhone ? `+91 ${cleanDigits}` : 'the entered number'}</strong> with the live PDF download link. Drop the downloaded PDF into chat to send it as a file, or configure Meta Cloud API in API Management for automatic PDF delivery.
+              {shareMode === 'copy' ? (
+                <>
+                  <strong>Send a Copy</strong> attaches <strong className="font-mono">{targetPdfFilename}</strong> + your message directly via WhatsApp Cloud API or your device Share Sheet — without separate downloads.
+                </>
+              ) : (
+                <>
+                  <strong>Share Link</strong> opens WhatsApp Web chat for <strong className="font-mono">{isValidPhone ? `+91 ${cleanDigits}` : 'the entered number'}</strong> with your message and live clickable PDF link.
+                </>
+              )}
             </span>
           </div>
 
