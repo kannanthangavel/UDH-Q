@@ -1,0 +1,97 @@
+import { getQuickDownloadUrl } from '../api/client';
+import { formatToDMY } from './dateHelper';
+
+export function normalizeIndianPhone(raw) {
+  if (!raw) return '';
+  let digits = String(raw).replace(/\D/g, '');
+  if (digits.length === 11 && digits.startsWith('0')) {
+    digits = digits.slice(1);
+  }
+  if (digits.length === 12 && digits.startsWith('91')) {
+    digits = digits.slice(2);
+  }
+  if (digits.length > 10) {
+    digits = digits.slice(-10);
+  }
+  return digits;
+}
+
+export function buildOfficialWhatsAppMessage(quotation, { isConversionDoc = false, lang = 'english' } = {}) {
+  const doc = quotation || {};
+  const grandTotalFormatted = Number(doc.grand_total ?? doc.total_amount ?? 0).toLocaleString('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+  const quoteDateFormatted = formatToDMY(doc.quotation_date || doc.optech_date) || formatToDMY(new Date());
+  const validTillFormatted = formatToDMY(doc.validity_date || doc.valid_until, doc.quotation_date || doc.optech_date, 7);
+  const pdfDownloadUrl = getQuickDownloadUrl(
+    isConversionDoc ? 'conversion' : 'quote',
+    doc.id || doc.quotation_number
+  );
+
+  if (lang === 'tamil') {
+    return (
+`வணக்கம் ${doc.customer_name || 'சார் / மேடம்'}! 🙏
+*UDHAYAM AGENCIES - Perundurai*
+
+📋 *மதிப்பீடு எண்:* ${doc.quotation_number}
+📅 *தேதி:* ${quoteDateFormatted}
+💰 *மொத்தத் தொகை:* *₹${grandTotalFormatted}*
+⏳ *செல்லுபடியாகும் நாள்:* ${validTillFormatted}
+
+📄 *PDF பதிவிறக்கம்:*
+${pdfDownloadUrl}
+
+📞 +91 97156 22499
+📞 +91 88700 22499
+நன்றி! UDHAYAM AGENCIES`
+    );
+  }
+
+  if (lang === 'tanglish') {
+    return (
+`Hello ${doc.customer_name || 'Sir / Madam'}! 🙏
+*UDHAYAM AGENCIES - Perundurai*
+
+📋 *Quotation No:* ${doc.quotation_number}
+📅 *Date:* ${quoteDateFormatted}
+💰 *Total Amount:* *₹${grandTotalFormatted}*
+⏳ *Valid Till:* ${validTillFormatted}
+
+📄 *Download PDF:*
+${pdfDownloadUrl}
+
+📞 +91 97156 22499
+📞 +91 88700 22499
+Thank you! UDHAYAM AGENCIES`
+    );
+  }
+
+  return (
+`Hello ${doc.customer_name || 'Customer'},
+
+On behalf of UDHAYAM AGENCIES - Perundurai, please find the quotation details below:
+
+📋 Quotation No: ${doc.quotation_number}
+📅 Date: ${quoteDateFormatted}
+💰 Total Amount: ₹${grandTotalFormatted}
+⏳ Valid Till: ${validTillFormatted}
+
+📄 Download Quotation PDF:
+${pdfDownloadUrl}
+
+Please feel free to contact us for any changes or additional details.
+
+📞 +91 97156 22499
+📞 +91 88700 22499
+
+Thank you,
+UDHAYAM AGENCIES`
+  );
+}
+
+export function buildWhatsAppWebChatUrl(phone10Digits, messageText) {
+  const cleanDigits = normalizeIndianPhone(phone10Digits);
+  const recipient = `91${cleanDigits}`;
+  return `https://web.whatsapp.com/send?phone=${recipient}&text=${encodeURIComponent(messageText || '')}`;
+}

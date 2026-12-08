@@ -564,7 +564,7 @@ export default function QuotationPdfModal({ quotation, whatsappOnly = false, onC
                 title="Share to WhatsApp with PDF Document"
               >
                 <MessageSquare className="w-3.5 h-3.5 text-white" />
-                <span>Share to WhatsApp</span>
+                <span>Share with WhatsApp</span>
               </button>
             )}
 

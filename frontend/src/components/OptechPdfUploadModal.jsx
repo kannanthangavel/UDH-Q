@@ -16,6 +16,10 @@ import {
   syncValidityTextInTerms,
   formatToDMY
 } from '../utils/dateHelper';
+import {
+  buildOfficialWhatsAppMessage,
+  buildWhatsAppWebChatUrl
+} from '../utils/whatsappShareHelper';
 
 const DEFAULT_OFFICIAL_TERMS =
   '1. Quotation valid for 15 days from date of issue.\n2. Goods once sold will not be taken back or exchanged.\n3. 100% payment on delivery / as per agreed terms.\n4. Subject to Perundurai jurisdiction only.';
@@ -52,20 +56,31 @@ export default function OptechPdfUploadModal({
   const [activeAction, setActiveAction] = useState(null);
   const [statusMessage, setStatusMessage] = useState('');
   const [actionSuccess, setActionSuccess] = useState('');
+  const [fallbackWaUrl, setFallbackWaUrl] = useState('');
 
   const fileInputRef = useRef(null);
   const generatedCacheRef = useRef(null);
   const conversionLockRef = useRef(false);
+  const waCloudConfiguredRef = useRef(false);
 
-  // Sync defaults from profile Settings whenever modal opens fresh
+  // Sync defaults from profile Settings & check Cloud API state whenever modal opens
   useEffect(() => {
-    if (isOpen && !parsedData) {
+    if (!isOpen) return;
+    api.getWhatsAppConfig()
+      .then((cfg) => {
+        waCloudConfiguredRef.current = Boolean(cfg?.configured && cfg?.enabled !== false);
+      })
+      .catch(() => {
+        waCloudConfiguredRef.current = false;
+      });
+    if (!parsedData) {
       const todayYmd = getTodayYMD();
       const nextValid = addDaysYMD(todayYmd, defaultValidityDays);
       setQuotationDate(todayYmd);
       setValidityDate(nextValid);
       setNotes(syncValidityTextInTerms(settings?.default_terms || '', defaultValidityDays));
       setDateError('');
+      setFallbackWaUrl('');
       if (settings?.default_paper_format) {
         setPaperFormat(settings.default_paper_format);
       }
@@ -319,6 +334,21 @@ export default function OptechPdfUploadModal({
     const resolvedValidityDays = computeValidityDays(issueDate, validUntilYmd, defaultValidityDays);
     const syncedNotes = syncValidityTextInTerms(notes || settings?.default_terms || '', resolvedValidityDays);
 
+    // Pre-open WhatsApp Web tab synchronously inside user click so browser popup blocker permits redirect
+    let preOpenedWaTab = null;
+    if (action === 'share' && !waCloudConfiguredRef.current && typeof window !== 'undefined') {
+      try {
+        preOpenedWaTab = window.open('', '_blank');
+        if (preOpenedWaTab && preOpenedWaTab.document) {
+          preOpenedWaTab.document.write(
+            '<html><head><title>Opening WhatsApp Web...</title></head><body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;color:#00545C;background:#f5f8f5;"><div><h3>Preparing PDF Quotation & Opening WhatsApp Web...</h3><p>Please wait 1–2 seconds.</p></div></body></html>'
+          );
+        }
+      } catch {
+        preOpenedWaTab = null;
+      }
+    }
+
     try {
       conversionLockRef.current = true;
       setIsCreatingQuote(true);
@@ -326,6 +356,7 @@ export default function OptechPdfUploadModal({
       setParseError('');
       setDateError('');
       setActionSuccess('');
+      setFallbackWaUrl('');
       setStatusMessage('Validating quote data...');
 
       const quotePayload = {
@@ -422,41 +453,53 @@ export default function OptechPdfUploadModal({
       }
 
       if (action === 'share') {
-        setStatusMessage('Preparing WhatsApp document...');
-        const waCfg = await api.getWhatsAppConfig().catch(() => null);
-        if (waCfg?.configured && waCfg?.enabled !== false) {
-          setStatusMessage('Dispatching PDF via WhatsApp Business Cloud API...');
-          const sendRes = await api.sendWhatsAppPdf({
-            conversionId: cached.conversionDoc.id,
-            to: `91${cleanPhoneDigits}`,
-            customerName: cleanName,
-            caption: `Udhayam Agencies Quotation ${cached.conversionDoc.quotation_number} (Total: ₹${Number(cached.conversionDoc.grand_total || 0).toFixed(2)})`
-          });
-          setActionSuccess(
-            `Sent to +91 ${cleanPhoneDigits} via WhatsApp Cloud API (Status: ${sendRes.status || 'sent'}${sendRes.wamid ? ` • ID: ${sendRes.wamid}` : ''}).`
-          );
-          return;
+        setStatusMessage('Preparing PDF & opening WhatsApp Web...');
+        if (waCloudConfiguredRef.current) {
+          try {
+            const sendRes = await api.sendWhatsAppPdf({
+              conversionId: cached.conversionDoc.id,
+              to: `91${cleanPhoneDigits}`,
+              customerName: cleanName,
+              caption: `Udhayam Agencies Quotation ${cached.conversionDoc.quotation_number} (Total: ₹${Number(cached.conversionDoc.grand_total || 0).toFixed(2)})`
+            });
+            setActionSuccess(
+              `Sent PDF directly to +91 ${cleanPhoneDigits} via WhatsApp Cloud API (${sendRes.wamid || sendRes.status || 'sent'}).`
+            );
+            return;
+          } catch (cloudErr) {
+            console.warn('Cloud API dispatch failed, falling back to WhatsApp Web:', cloudErr);
+          }
         }
 
-        if (onQuotationCreated) {
-          onQuotationCreated(
-            {
-              ...cached.conversionDoc,
-              customer_phone: cleanPhoneDigits,
-              preloadedPdfBlob: cached.pdfBlob,
-              preloadedPdfFilename: cached.targetFilename,
-              waFallbackNotice:
-                'WhatsApp Business Cloud API is not configured on the server. Using supported WhatsApp sharing fallback with your generated PDF ready.'
-            },
-            {
-              openWhatsApp: true,
-              isConversion: true,
-              whatsappOnly: true
-            }
+        // Download verified PDF file and automatically launch WhatsApp Web chat to customer's number
+        triggerBlobDownload(cached.pdfBlob, cached.targetFilename);
+        api.markConversionShared(cached.conversionDoc.id).catch(() => {});
+
+        const waMessage = buildOfficialWhatsAppMessage(cached.conversionDoc, { isConversionDoc: true });
+        const waWebUrl = buildWhatsAppWebChatUrl(cleanPhoneDigits, waMessage);
+
+        if (preOpenedWaTab && !preOpenedWaTab.closed) {
+          try {
+            preOpenedWaTab.opener = null;
+          } catch {}
+          preOpenedWaTab.location.href = waWebUrl;
+          setActionSuccess(
+            `Downloaded ${cached.targetFilename} and opened WhatsApp Web chat for +91 ${cleanPhoneDigits}. Attach the downloaded PDF in chat if needed.`
+          );
+        } else {
+          const opened = window.open(waWebUrl, '_blank', 'noopener,noreferrer');
+          if (!opened) {
+            setFallbackWaUrl(waWebUrl);
+          }
+          setActionSuccess(
+            `Downloaded ${cached.targetFilename} and prepared WhatsApp Web chat for +91 ${cleanPhoneDigits}.`
           );
         }
       }
     } catch (err) {
+      if (preOpenedWaTab && !preOpenedWaTab.closed) {
+        try { preOpenedWaTab.close(); } catch {}
+      }
       setParseError(err.message || 'Unable to complete Optech PDF conversion.');
     } finally {
       conversionLockRef.current = false;
@@ -1223,6 +1266,16 @@ export default function OptechPdfUploadModal({
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0" />
                 )}
                 <span className="truncate">{parseError || statusMessage || actionSuccess}</span>
+                {fallbackWaUrl && (
+                  <a
+                    href={fallbackWaUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="ml-auto flex-shrink-0 underline font-extrabold text-[#00545C]"
+                  >
+                    Open WhatsApp Web
+                  </a>
+                )}
               </div>
             )}
 
@@ -1243,17 +1296,17 @@ export default function OptechPdfUploadModal({
                   disabled={isCreatingQuote}
                   onClick={() => handleConvert('share')}
                   className="inline-flex items-center justify-center space-x-2 min-h-[44px] px-5 py-2.5 rounded-xl border border-emerald-600 bg-white hover:bg-emerald-50 text-emerald-800 text-xs sm:text-sm font-bold shadow-xs cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                  title="Generate PDF and share via WhatsApp"
+                  title="Download PDF and open customer chat in WhatsApp Web"
                 >
                   {activeAction === 'share' ? (
                     <>
                       <RefreshCw className="w-4 h-4 animate-spin text-emerald-700 flex-shrink-0" />
-                      <span>Preparing WhatsApp...</span>
+                      <span>Opening WhatsApp...</span>
                     </>
                   ) : (
                     <>
                       <MessageSquare className="w-4 h-4 text-emerald-600 flex-shrink-0" />
-                      <span>Convert & Share WhatsApp</span>
+                      <span>Share with WhatsApp</span>
                     </>
                   )}
                 </button>
@@ -1273,7 +1326,7 @@ export default function OptechPdfUploadModal({
                   ) : (
                     <>
                       <Download className="w-4 h-4 text-[#7DBA00] flex-shrink-0" />
-                      <span>Convert & Download PDF</span>
+                      <span>Download PDF</span>
                     </>
                   )}
                 </button>
