@@ -18,7 +18,8 @@ import {
 } from '../utils/dateHelper';
 import {
   buildOfficialWhatsAppMessage,
-  buildWhatsAppWebChatUrl
+  shouldPreOpenWhatsAppTab,
+  dispatchPdfViaWhatsAppWeb
 } from '../utils/whatsappShareHelper';
 
 const DEFAULT_OFFICIAL_TERMS =
@@ -336,7 +337,7 @@ export default function OptechPdfUploadModal({
 
     // Pre-open WhatsApp Web tab synchronously inside user click so browser popup blocker permits redirect
     let preOpenedWaTab = null;
-    if (action === 'share' && !waCloudConfiguredRef.current && typeof window !== 'undefined') {
+    if (action === 'share' && shouldPreOpenWhatsAppTab(waCloudConfiguredRef.current)) {
       try {
         preOpenedWaTab = window.open('', '_blank');
         if (preOpenedWaTab && preOpenedWaTab.document) {
@@ -471,30 +472,22 @@ export default function OptechPdfUploadModal({
           }
         }
 
-        // Download verified PDF file and automatically launch WhatsApp Web chat to customer's number
-        triggerBlobDownload(cached.pdfBlob, cached.targetFilename);
+        const waMessage = buildOfficialWhatsAppMessage(cached.conversionDoc, { isConversionDoc: true });
         api.markConversionShared(cached.conversionDoc.id).catch(() => {});
 
-        const waMessage = buildOfficialWhatsAppMessage(cached.conversionDoc, { isConversionDoc: true });
-        const waWebUrl = buildWhatsAppWebChatUrl(cleanPhoneDigits, waMessage);
+        const dispatchResult = await dispatchPdfViaWhatsAppWeb({
+          pdfBlob: cached.pdfBlob,
+          filename: cached.targetFilename,
+          phone10Digits: cleanPhoneDigits,
+          messageText: waMessage,
+          title: `Quotation ${cached.conversionDoc.quotation_number}`,
+          preOpenedTab: preOpenedWaTab
+        });
 
-        if (preOpenedWaTab && !preOpenedWaTab.closed) {
-          try {
-            preOpenedWaTab.opener = null;
-          } catch {}
-          preOpenedWaTab.location.href = waWebUrl;
-          setActionSuccess(
-            `Downloaded ${cached.targetFilename} and opened WhatsApp Web chat for +91 ${cleanPhoneDigits}. Attach the downloaded PDF in chat if needed.`
-          );
-        } else {
-          const opened = window.open(waWebUrl, '_blank', 'noopener,noreferrer');
-          if (!opened) {
-            setFallbackWaUrl(waWebUrl);
-          }
-          setActionSuccess(
-            `Downloaded ${cached.targetFilename} and prepared WhatsApp Web chat for +91 ${cleanPhoneDigits}.`
-          );
+        if (dispatchResult.fallbackWaUrl) {
+          setFallbackWaUrl(dispatchResult.fallbackWaUrl);
         }
+        setActionSuccess(dispatchResult.notice);
       }
     } catch (err) {
       if (preOpenedWaTab && !preOpenedWaTab.closed) {
@@ -1265,7 +1258,7 @@ export default function OptechPdfUploadModal({
                 ) : (
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0" />
                 )}
-                <span className="truncate">{parseError || statusMessage || actionSuccess}</span>
+                <span className="leading-relaxed">{parseError || statusMessage || actionSuccess}</span>
                 {fallbackWaUrl && (
                   <a
                     href={fallbackWaUrl}

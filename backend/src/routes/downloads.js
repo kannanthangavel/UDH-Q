@@ -5,6 +5,25 @@ const { generateQuotationPdf } = require('../services/pdfService');
 const { generateReceiptPdf } = require('../services/receiptPdfService');
 const { getQuotationPdfFilename, getReceiptPdfFilename } = require('../utils/filenameHelper');
 
+function resolveDocumentSettings(ownerUserId) {
+  const settingsRows = db.prepare('SELECT key, value FROM settings').all();
+  const settings = {};
+  settingsRows.forEach(r => { settings[r.key] = r.value; });
+  if (ownerUserId) {
+    const userRows = db.prepare('SELECT key, value FROM user_settings WHERE user_id = ?').all(ownerUserId);
+    userRows.forEach(r => { settings[r.key] = r.value; });
+  }
+  return settings;
+}
+
+function applyPdfDownloadHeaders(res, filename, isAttachment) {
+  const disposition = isAttachment ? 'attachment' : 'inline';
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `${disposition}; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+}
+
 // GET /download/quote/:identifier - Quick direct link for quotation PDF
 router.get('/quote/:identifier', async (req, res) => {
   try {
@@ -29,16 +48,9 @@ router.get('/quote/:identifier', async (req, res) => {
       quotationData.paper_format = req.query.format.toUpperCase() === 'A5' ? 'A5' : 'A4';
     }
 
-    const settingsRows = db.prepare('SELECT key, value FROM settings').all();
-    const settings = {};
-    settingsRows.forEach(r => settings[r.key] = r.value);
-
+    const settings = resolveDocumentSettings(quote.user_id || quote.created_by);
     const filename = getQuotationPdfFilename(quote.customer_name, quote.quotation_number);
-    const disposition = req.query.download === 'true' ? 'attachment' : 'inline';
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `${disposition}; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
+    applyPdfDownloadHeaders(res, filename, req.query.download === 'true');
 
     await generateQuotationPdf(quotationData, settings, res);
   } catch (err) {
@@ -76,6 +88,8 @@ router.get('/conversion/:identifier', async (req, res) => {
       payment_terms: row.terms_mode || 'Cash',
       quotation_date: row.optech_date || row.created_at.split('T')[0],
       validity_date: row.valid_until,
+      validity_days: row.validity_days,
+      notes: row.notes || '',
       is_tax_inclusive: row.is_tax_inclusive,
       subtotal: row.subtotal,
       gst_amount: row.gst_amount,
@@ -84,16 +98,9 @@ router.get('/conversion/:identifier', async (req, res) => {
       items: JSON.parse(row.items_json || '[]')
     };
 
-    const settingsRows = db.prepare('SELECT key, value FROM settings').all();
-    const settings = {};
-    settingsRows.forEach(r => settings[r.key] = r.value);
-
+    const settings = resolveDocumentSettings(row.user_id);
     const filename = getQuotationPdfFilename(row.customer_name, row.quotation_number);
-    const disposition = req.query.download === 'true' ? 'attachment' : 'inline';
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `${disposition}; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
+    applyPdfDownloadHeaders(res, filename, req.query.download === 'true');
 
     await generateQuotationPdf(quotationData, settings, res);
   } catch (err) {
@@ -120,20 +127,14 @@ router.get('/receipt/:identifier', async (req, res) => {
       return res.status(404).send('Payment receipt document not found');
     }
 
-    const settingsRows = db.prepare('SELECT key, value FROM settings').all();
-    const settings = {};
-    settingsRows.forEach(r => settings[r.key] = r.value);
+    const settings = resolveDocumentSettings(receipt.user_id || receipt.created_by);
 
     if (req.query.format) {
       receipt.paper_format = req.query.format.toUpperCase() === 'A5' ? 'A5' : 'A4';
     }
 
     const filename = getReceiptPdfFilename(receipt.customer_name, receipt.receipt_number);
-    const disposition = req.query.download === 'true' ? 'attachment' : 'inline';
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `${disposition}; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
+    applyPdfDownloadHeaders(res, filename, req.query.download === 'true');
 
     await generateReceiptPdf(receipt, settings, res);
   } catch (err) {

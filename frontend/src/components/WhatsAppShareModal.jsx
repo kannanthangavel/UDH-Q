@@ -7,7 +7,8 @@ import { api, getQuickDownloadUrl, downloadPdfFromApi, fetchBinaryPdfBlob, trigg
 import {
   normalizeIndianPhone,
   buildOfficialWhatsAppMessage,
-  buildWhatsAppWebChatUrl
+  shouldPreOpenWhatsAppTab,
+  dispatchPdfViaWhatsAppWeb
 } from '../utils/whatsappShareHelper';
 
 export { normalizeIndianPhone };
@@ -94,7 +95,7 @@ export default function WhatsAppShareModal({ quotation, onClose, onShared }) {
 
     // Open WhatsApp Web tab synchronously inside user gesture so browser does not block it
     let preOpenedTab = null;
-    if (!waCloudConfiguredRef.current && typeof window !== 'undefined') {
+    if (shouldPreOpenWhatsAppTab(waCloudConfiguredRef.current)) {
       try {
         preOpenedTab = window.open('', '_blank');
         if (preOpenedTab && preOpenedTab.document) {
@@ -126,21 +127,22 @@ export default function WhatsAppShareModal({ quotation, onClose, onShared }) {
       }
 
       const { blob, filename } = await resolveVerifiedPdf();
-      triggerBlobDownload(blob, filename);
 
       const finalText = (message || '').includes(pdfDownloadUrl)
         ? message
         : `${message}\n\n📄 Download PDF:\n${pdfDownloadUrl}`;
-      const waUrl = buildWhatsAppWebChatUrl(cleanDigits, finalText);
 
-      if (preOpenedTab && !preOpenedTab.closed) {
-        try {
-          preOpenedTab.opener = null;
-        } catch {}
-        preOpenedTab.location.href = waUrl;
-      } else {
-        const opened = window.open(waUrl, '_blank', 'noopener,noreferrer');
-        if (!opened) setFallbackWaUrl(waUrl);
+      const dispatchResult = await dispatchPdfViaWhatsAppWeb({
+        pdfBlob: blob,
+        filename,
+        phone10Digits: cleanDigits,
+        messageText: finalText,
+        title: `Quotation ${quotation.quotation_number || ''}`,
+        preOpenedTab
+      });
+
+      if (dispatchResult.fallbackWaUrl) {
+        setFallbackWaUrl(dispatchResult.fallbackWaUrl);
       }
 
       const shareTask = isConversionDoc
@@ -148,9 +150,7 @@ export default function WhatsAppShareModal({ quotation, onClose, onShared }) {
         : api.auditShare(quotation.id, 'whatsapp', `+91${cleanDigits}`);
       shareTask.catch(() => {});
 
-      setShareSuccessNotice(
-        `Opened WhatsApp Web chat for +91 ${cleanDigits} and downloaded ${filename}. Attach the PDF file directly in chat if needed.`
-      );
+      setShareSuccessNotice(dispatchResult.notice);
       if (onShared) onShared();
     } catch (err) {
       if (preOpenedTab && !preOpenedTab.closed) {
@@ -328,7 +328,7 @@ export default function WhatsAppShareModal({ quotation, onClose, onShared }) {
           <div className="bg-slate-50 px-3.5 py-2.5 rounded-xl border border-slate-200 flex items-center space-x-2 text-[11px] text-slate-600">
             <FileText className="w-4 h-4 text-[#00545C] flex-shrink-0" />
             <span>
-              Clicking <strong>Share with WhatsApp</strong> downloads <strong className="font-mono">{targetPdfFilename}</strong> and opens WhatsApp Web chat directly for <strong className="font-mono">{isValidPhone ? `+91 ${cleanDigits}` : 'the entered number'}</strong>.
+              Clicking <strong>Share with WhatsApp</strong> downloads <strong className="font-mono">{targetPdfFilename}</strong> and opens WhatsApp Web chat for <strong className="font-mono">{isValidPhone ? `+91 ${cleanDigits}` : 'the entered number'}</strong> with the live PDF download link. Drop the downloaded PDF into chat to send it as a file, or configure Meta Cloud API in API Management for automatic PDF delivery.
             </span>
           </div>
 
