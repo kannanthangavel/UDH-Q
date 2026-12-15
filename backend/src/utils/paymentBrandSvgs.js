@@ -1,25 +1,48 @@
 /**
- * Clean inline SVG vector badges for Indian Bank & Indian UPI Apps
+ * Payment Brand Badges for Indian Bank & Indian UPI Apps
  * (PhonePe, Google Pay, Paytm, UPI) for offline/headless PDF generation.
  */
+const fs = require('fs');
+const path = require('path');
+
+let cachedIndianBankDataUrl = null;
+
+function getIndianBankLogoDataUrl() {
+  if (cachedIndianBankDataUrl !== null) return cachedIndianBankDataUrl;
+  const candidates = [
+    path.resolve(__dirname, '../../storage/uploads/logos/indian_bank_logo.png'),
+    path.resolve(__dirname, '../../../frontend/public/uploads/logos/indian_bank_logo.png')
+  ];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) {
+        cachedIndianBankDataUrl = `data:image/png;base64,${fs.readFileSync(p).toString('base64')}`;
+        return cachedIndianBankDataUrl;
+      }
+    } catch {}
+  }
+  cachedIndianBankDataUrl = '';
+  return cachedIndianBankDataUrl;
+}
 
 function getIndianBankLogoSvg({ compact = false } = {}) {
-  const h = compact ? 16 : 20;
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 124 26" height="${h}" style="display:inline-block;vertical-align:middle;" role="img" aria-label="Indian Bank">
-  <rect x="0.5" y="1" width="123" height="24" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>
-  <g transform="translate(5, 3)">
-    <circle cx="10" cy="10" r="9.5" fill="#00338D"/>
-    <path d="M10 3.2c2.5 2.1 3.7 4.4 3.4 6.8-.3 2.1-1.7 3.8-3.4 4.9-1.7-1.1-3.1-2.8-3.4-4.9-.3-2.4.9-4.7 3.4-6.8z" fill="#F59E0B"/>
-    <path d="M10 6.2c1.4 1.3 2 2.7 1.8 4.1-.2 1.2-.9 2.2-1.8 2.9-.9-.7-1.6-1.7-1.8-2.9-.2-1.4.4-2.8 1.8-4.1z" fill="#FFFFFF"/>
-    <path d="M4.2 12.2c1.4 2.8 3.6 4.4 5.8 4.8 2.2-.4 4.4-2 5.8-4.8-.9 3.1-3.1 5.1-5.8 5.4-2.7-.3-4.9-2.3-5.8-5.4z" fill="#E2E8F0"/>
-  </g>
-  <text x="29" y="16.5" font-family="Noto Sans, Arial, sans-serif" font-size="11" font-weight="800" fill="#00338D" letter-spacing="-0.2">Indian Bank</text>
-</svg>`;
+  const logoSrc = getIndianBankLogoDataUrl();
+  const iconSize = compact ? 18 : 24;
+  const fontSize = compact ? 9.5 : 11.5;
+
+  if (logoSrc) {
+    return `<div style="display:inline-flex;align-items:center;gap:${compact ? '5px' : '6px'};padding:2px 7px 2px 3px;background:#FFFFFF;border:1px solid #CBD5E1;border-radius:6px;flex-shrink:0;">
+  <img src="${logoSrc}" alt="Indian Bank" style="width:${iconSize}px;height:${iconSize}px;border-radius:4px;object-fit:cover;display:block;" />
+  <span style="font-family:'Noto Sans',Arial,sans-serif;font-size:${fontSize}px;font-weight:800;color:#034EA2;letter-spacing:-0.2px;white-space:nowrap;">Indian Bank</span>
+</div>`;
+  }
+
+  return `<span style="font-family:'Noto Sans',Arial,sans-serif;font-size:${fontSize}px;font-weight:800;color:#034EA2;">Indian Bank</span>`;
 }
 
 function getUpiAppsLogosSvg({ compact = false } = {}) {
-  const h = compact ? 14 : 18;
-  return `<div style="display:flex;align-items:center;gap:${compact ? '5px' : '7px'};flex-wrap:nowrap;">
+  const h = compact ? 15 : 19;
+  return `<div style="display:flex;align-items:center;gap:${compact ? '5px' : '8px'};flex-wrap:nowrap;">
   <!-- PhonePe -->
   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 66 20" height="${h}" style="display:block;flex-shrink:0;" role="img" aria-label="PhonePe">
     <circle cx="9" cy="10" r="8" fill="#5F259F"/>

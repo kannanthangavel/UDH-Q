@@ -1,32 +1,22 @@
 import React from 'react';
 
 export function IndianBankBadge({ compact = false }) {
-  const h = compact ? 16 : 20;
   return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 124 26"
-      height={h}
-      className="inline-block align-middle flex-shrink-0"
-      role="img"
-      aria-label="Indian Bank"
-    >
-      <rect x="0.5" y="1" width="123" height="24" rx="4" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="1" />
-      <g transform="translate(5, 3)">
-        <circle cx="10" cy="10" r="9.5" fill="#00338D" />
-        <path d="M10 3.2c2.5 2.1 3.7 4.4 3.4 6.8-.3 2.1-1.7 3.8-3.4 4.9-1.7-1.1-3.1-2.8-3.4-4.9-.3-2.4.9-4.7 3.4-6.8z" fill="#F59E0B" />
-        <path d="M10 6.2c1.4 1.3 2 2.7 1.8 4.1-.2 1.2-.9 2.2-1.8 2.9-.9-.7-1.6-1.7-1.8-2.9-.2-1.4.4-2.8 1.8-4.1z" fill="#FFFFFF" />
-        <path d="M4.2 12.2c1.4 2.8 3.6 4.4 5.8 4.8 2.2-.4 4.4-2 5.8-4.8-.9 3.1-3.1 5.1-5.8 5.4-2.7-.3-4.9-2.3-5.8-5.4z" fill="#E2E8F0" />
-      </g>
-      <text x="29" y="16.5" fontFamily="sans-serif" fontSize="11" fontWeight="800" fill="#00338D" letterSpacing="-0.2">
+    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-white border border-slate-300 rounded-md shadow-2xs flex-shrink-0">
+      <img
+        src="/uploads/logos/indian_bank_logo.png"
+        alt="Indian Bank"
+        className={`${compact ? 'w-5 h-5' : 'w-6 h-6'} rounded object-cover flex-shrink-0`}
+      />
+      <span className={`${compact ? 'text-[11px]' : 'text-xs'} font-extrabold text-[#034EA2] tracking-tight whitespace-nowrap`}>
         Indian Bank
-      </text>
-    </svg>
+      </span>
+    </div>
   );
 }
 
 export function UpiAppsStrip({ compact = false }) {
-  const h = compact ? 15 : 18;
+  const h = compact ? 16 : 19;
   return (
     <div className="flex items-center gap-2 flex-wrap">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 66 20" height={h} className="block flex-shrink-0" role="img" aria-label="PhonePe">

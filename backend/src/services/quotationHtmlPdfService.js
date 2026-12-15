@@ -771,7 +771,7 @@ table.totals-table tbody td.grand-cell {
 }
 
 .bank-panel {
-  padding: ${isA5 ? '6px 8px' : '8px 11px'};
+  padding: ${isA5 ? '7px 9px' : '9px 12px'};
   border-right: 1px solid #CBD5E1;
   display: flex;
   flex-direction: column;
@@ -782,12 +782,12 @@ table.totals-table tbody td.grand-cell {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  margin-bottom: ${isA5 ? '3px' : '5px'};
+  gap: 8px;
+  margin-bottom: ${isA5 ? '4px' : '6px'};
 }
 
 .box-title {
-  font-size: ${isA5 ? '7.5px' : '9px'};
+  font-size: ${isA5 ? '8px' : '10px'};
   font-weight: 800;
   color: #0B4A3A;
   text-transform: uppercase;
@@ -797,11 +797,11 @@ table.totals-table tbody td.grand-cell {
 
 .bank-kv-grid {
   display: grid;
-  grid-template-columns: ${isA5 ? '58px 1fr' : '74px 1fr'};
-  column-gap: 6px;
-  row-gap: ${isA5 ? '1.5px' : '2.5px'};
-  font-size: ${isA5 ? '7.4px' : '8.8px'};
-  line-height: 1.3;
+  grid-template-columns: ${isA5 ? '64px 1fr' : '84px 1fr'};
+  column-gap: 7px;
+  row-gap: ${isA5 ? '2px' : '3px'};
+  font-size: ${isA5 ? '8.2px' : '10.6px'};
+  line-height: 1.32;
 }
 
 .bank-k {
@@ -836,13 +836,13 @@ table.totals-table tbody td.grand-cell {
 }
 
 .upi-id-label {
-  font-size: ${isA5 ? '7px' : '8.2px'};
+  font-size: ${isA5 ? '7.5px' : '9px'};
   color: #475569;
   font-weight: 600;
 }
 
 .upi-id-val {
-  font-size: ${isA5 ? '7.8px' : '9.2px'};
+  font-size: ${isA5 ? '8.4px' : '10.4px'};
   font-weight: 800;
   color: #0F172A;
   word-break: break-all;

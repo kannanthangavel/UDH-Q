@@ -458,14 +458,14 @@ export default function QuotationPdfModal({ quotation, whatsappOnly = false, onC
             <div className="mt-3 bg-white border border-slate-300 rounded-xl overflow-hidden shadow-2xs">
               <div className="grid grid-cols-1 md:grid-cols-2 border-b border-slate-300">
                 {/* Left: Bank Details + Indian Bank Logo */}
-                <div className="p-3 md:border-r border-slate-300 space-y-1.5">
+                <div className="p-3.5 md:border-r border-slate-300 space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-black text-[#004D40] uppercase tracking-wider">
+                    <span className="text-xs font-black text-[#004D40] uppercase tracking-wider">
                       Bank Details
                     </span>
-                    {/indian\s*bank/i.test(settings?.bank_name || 'Indian Bank') && <IndianBankBadge compact />}
+                    {/indian\s*bank/i.test(settings?.bank_name || 'Indian Bank') && <IndianBankBadge />}
                   </div>
-                  <div className="grid grid-cols-[78px_1fr] gap-x-2 gap-y-0.5 text-[11px] leading-snug">
+                  <div className="grid grid-cols-[96px_1fr] gap-x-2.5 gap-y-1 text-[13.5px] leading-snug">
                     <span className="text-slate-600 font-semibold">Name:</span>
                     <span className="font-extrabold text-slate-900">{settings?.bank_account_name || 'Udhayam Agencies'}</span>
                     <span className="text-slate-600 font-semibold">IFSC Code:</span>
@@ -482,18 +482,18 @@ export default function QuotationPdfModal({ quotation, whatsappOnly = false, onC
                 </div>
 
                 {/* Right: Payment QR Code + UPI ID + UPI Apps Logos */}
-                <div className="p-3 flex items-center justify-between gap-3">
-                  <div className="space-y-1.5 min-w-0">
-                    <span className="text-[10px] font-black text-[#004D40] uppercase tracking-wider block">
+                <div className="p-3.5 flex items-center justify-between gap-3">
+                  <div className="space-y-2 min-w-0">
+                    <span className="text-xs font-black text-[#004D40] uppercase tracking-wider block">
                       Payment QR Code
                     </span>
-                    <div className="text-[11px] leading-tight">
+                    <div className="text-[13px] leading-tight">
                       <span className="text-slate-600 font-semibold block">UPI ID:</span>
                       <span className="font-mono font-extrabold text-slate-900 break-all">
                         {quotation.upi_id || settings?.upi_id || 'paytmqr6vc6b5@ptys'}
                       </span>
                     </div>
-                    <UpiAppsStrip compact />
+                    <UpiAppsStrip />
                   </div>
 
                   <div className="bg-white p-1 rounded-lg border border-slate-200 shadow-2xs flex flex-col items-center flex-shrink-0">
