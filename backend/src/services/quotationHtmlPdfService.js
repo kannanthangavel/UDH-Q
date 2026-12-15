@@ -7,6 +7,7 @@ const { resolveUploadedFile } = require('../utils/storagePaths');
 const { formatToDMY, computeValidityDays, syncValidityTextInTerms, buildDefaultTermsText } = require('../utils/dateHelper');
 const { calculateQuotationFinancials } = require('../utils/quotationEngine');
 const { resolveQuotationQrSource } = require('./qrService');
+const { getIndianBankLogoSvg, getUpiAppsLogosSvg } = require('../utils/paymentBrandSvgs');
 
 let cachedFontCss = null;
 let cachedLaunchOptionsPromise = null;
@@ -215,7 +216,7 @@ async function resolveLaunchOptions() {
   return { headless: true, args: baseArgs };
 }
 
-function buildQuotationHtml({ quotation, settings, financials, logoDataUrl, qrDataUrl, fontCss }) {
+function buildQuotationHtml({ quotation, settings, financials, logoDataUrl, qrDataUrl, upiId = 'paytmqr6vc6b5@ptys', fontCss }) {
   const isA5 = quotation.paper_format === 'A5';
 
   const companyName = settings.company_name || 'UDHAYAM AGENCIES';
@@ -753,133 +754,185 @@ table.totals-table tbody td.grand-cell {
   flex-shrink: 0;
 }
 
-/* FOOTER 4 BOXES */
-.footer-grid {
+/* FOOTER CARD: BANK DETAILS + INDIAN BANK LOGO | PAYMENT QR + UPI APPS | TERMS & SIGNATORY */
+.footer-card {
   margin-top: ${isA5 ? '6px' : '8px'};
   border: 1px solid #CBD5E1;
   border-radius: 8px;
-  background: #F8FAFC;
+  background: #FFFFFF;
+  overflow: hidden;
+}
+
+.bank-qr-row {
   display: grid;
-  grid-template-columns: 1.15fr 1.3fr 0.85fr 1.15fr;
+  grid-template-columns: 1fr 1.15fr;
+  border-bottom: 1px solid #CBD5E1;
   align-items: stretch;
 }
 
-.footer-box {
-  padding: ${isA5 ? '7px 8px' : '10px 11px'};
-  border-right: 1px solid #E2E8F0;
+.bank-panel {
+  padding: ${isA5 ? '6px 8px' : '8px 11px'};
+  border-right: 1px solid #CBD5E1;
   display: flex;
   flex-direction: column;
+  justify-content: center;
 }
 
-.footer-box:last-child {
-  border-right: none;
+.bank-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: ${isA5 ? '3px' : '5px'};
 }
 
 .box-title {
-  font-size: ${isA5 ? '7.2px' : '8.5px'};
+  font-size: ${isA5 ? '7.5px' : '9px'};
   font-weight: 800;
   color: #0B4A3A;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
-  margin-bottom: 4px;
+  letter-spacing: 0.04em;
+  margin-bottom: 0;
 }
 
-.bank-name-bold {
-  font-weight: 800;
-  font-size: ${isA5 ? '8px' : '9.5px'};
+.bank-kv-grid {
+  display: grid;
+  grid-template-columns: ${isA5 ? '58px 1fr' : '74px 1fr'};
+  column-gap: 6px;
+  row-gap: ${isA5 ? '1.5px' : '2.5px'};
+  font-size: ${isA5 ? '7.4px' : '8.8px'};
+  line-height: 1.3;
+}
+
+.bank-k {
+  color: #475569;
+  font-weight: 600;
+}
+
+.bank-v {
   color: #0F172A;
-}
-
-.bank-acc {
   font-weight: 700;
-  font-size: ${isA5 ? '7.8px' : '9.2px'};
-  color: #0F172A;
-  margin-top: 2px;
 }
 
-.bank-branch {
-  font-size: ${isA5 ? '7.2px' : '8.5px'};
-  color: #475569;
-  margin-top: 2px;
-}
-
-.bank-ifsc {
-  font-weight: 800;
-  font-size: ${isA5 ? '7.5px' : '8.8px'};
+.bank-v.ifsc {
   color: #0B4A3A;
-  margin-top: 2px;
+  font-weight: 800;
 }
 
-.terms-list {
-  font-size: ${isA5 ? '6.8px' : '8px'};
-  color: #475569;
-  line-height: 1.4;
-}
-
-.terms-item + .terms-item {
-  margin-top: 2px;
-}
-
-.qr-box {
+.qr-pay-panel {
+  padding: ${isA5 ? '6px 8px' : '8px 11px'};
+  display: flex;
   align-items: center;
-  justify-content: center;
-  text-align: center;
+  justify-content: space-between;
+  gap: ${isA5 ? '6px' : '10px'};
+}
+
+.qr-pay-info {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-width: 0;
+  gap: ${isA5 ? '3px' : '5px'};
+}
+
+.upi-id-label {
+  font-size: ${isA5 ? '7px' : '8.2px'};
+  color: #475569;
+  font-weight: 600;
+}
+
+.upi-id-val {
+  font-size: ${isA5 ? '7.8px' : '9.2px'};
+  font-weight: 800;
+  color: #0F172A;
+  word-break: break-all;
+}
+
+.qr-pay-code {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex-shrink: 0;
 }
 
 .qr-frame {
   background: #FFFFFF;
   border: 1px solid #CBD5E1;
   border-radius: 6px;
-  padding: ${isA5 ? '3px' : '4px'};
+  padding: ${isA5 ? '2px' : '3px'};
   display: inline-block;
 }
 
 .qr-frame img {
-  width: ${isA5 ? '64px' : '88px'};
-  height: ${isA5 ? '64px' : '88px'};
+  width: ${isA5 ? '52px' : '70px'};
+  height: ${isA5 ? '52px' : '70px'};
   object-fit: contain;
   display: block;
 }
 
 .qr-caption {
-  font-size: ${isA5 ? '6.5px' : '7.5px'};
+  font-size: ${isA5 ? '6px' : '7px'};
   font-weight: 800;
   color: #0B4A3A;
   letter-spacing: 0.05em;
+  margin-top: 2px;
+}
+
+.terms-sign-row {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr;
+  background: #F8FAFC;
+  align-items: stretch;
+}
+
+.terms-panel {
+  padding: ${isA5 ? '6px 8px' : '7px 11px'};
+  border-right: 1px solid #E2E8F0;
+}
+
+.terms-list {
+  font-size: ${isA5 ? '6.6px' : '7.8px'};
+  color: #475569;
+  line-height: 1.35;
   margin-top: 3px;
 }
 
+.terms-item + .terms-item {
+  margin-top: 1.5px;
+}
+
 .sign-box {
-  justify-content: space-between;
-  text-align: right;
+  padding: ${isA5 ? '6px 8px' : '7px 11px'};
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: ${isA5 ? '8px' : '12px'};
+  align-items: end;
 }
 
 .cust-accept-block {
   text-align: left;
-  margin-bottom: 6px;
 }
 
 .sign-line {
   border-bottom: 1px dashed #94A3B8;
-  height: ${isA5 ? '14px' : '18px'};
+  height: ${isA5 ? '16px' : '22px'};
   width: 100%;
   margin-top: 2px;
 }
 
 .sign-sub {
-  font-size: ${isA5 ? '6.8px' : '7.8px'};
+  font-size: ${isA5 ? '6.6px' : '7.5px'};
   color: #64748B;
   font-weight: 600;
   margin-top: 2px;
 }
 
 .auth-block {
-  margin-top: auto;
   text-align: right;
 }
 
 .for-company {
-  font-size: ${isA5 ? '7.5px' : '8.8px'};
+  font-size: ${isA5 ? '7.2px' : '8.5px'};
   font-weight: 800;
   color: #0B4A3A;
 }
@@ -991,40 +1044,63 @@ table.totals-table tbody td.grand-cell {
         </div>
       </div>
 
-      <div class="footer-grid">
-        <div class="footer-box">
-          <div class="box-title">BANK DETAILS:</div>
-          <div class="bank-name-bold">${escapeHtml(bankAccName)}</div>
-          <div class="bank-acc">Acc Number: ${escapeHtml(bankAccNo)}</div>
-          <div class="bank-branch">${escapeHtml(bankName)} - ${escapeHtml(bankBranch)}</div>
-          <div class="bank-ifsc">IFSC: ${escapeHtml(bankIfsc)}</div>
-        </div>
+      <div class="footer-card">
+        <div class="bank-qr-row">
+          <div class="bank-panel">
+            <div class="bank-head-row">
+              <div class="box-title">Bank Details</div>
+              ${/indian\s*bank/i.test(bankName) ? getIndianBankLogoSvg({ compact: isA5 }) : ''}
+            </div>
+            <div class="bank-kv-grid">
+              <div class="bank-k">Name:</div>
+              <div class="bank-v">${escapeHtml(bankAccName)}</div>
+              <div class="bank-k">IFSC Code:</div>
+              <div class="bank-v ifsc">${escapeHtml(bankIfsc)}</div>
+              <div class="bank-k">Account No:</div>
+              <div class="bank-v">${escapeHtml(bankAccNo)}</div>
+              <div class="bank-k">Bank:</div>
+              <div class="bank-v">${escapeHtml(bankName)}, ${escapeHtml(bankBranch)}</div>
+            </div>
+          </div>
 
-        <div class="footer-box">
-          <div class="box-title">TERMS &amp; CONDITIONS:</div>
-          <div class="terms-list">
-            ${termsLines.map(line => `<div class="terms-item">${escapeHtml(line)}</div>`).join('')}
+          <div class="qr-pay-panel">
+            <div class="qr-pay-info">
+              <div class="box-title">Payment QR Code</div>
+              <div>
+                <div class="upi-id-label">UPI ID:</div>
+                <div class="upi-id-val">${escapeHtml(upiId)}</div>
+              </div>
+              ${getUpiAppsLogosSvg({ compact: isA5 })}
+            </div>
+            ${qrDataUrl ? `
+            <div class="qr-pay-code">
+              <div class="qr-frame">
+                <img src="${qrDataUrl}" alt="UPI QR" />
+              </div>
+              <div class="qr-caption">SCAN TO PAY UPI</div>
+            </div>` : ''}
           </div>
         </div>
 
-        <div class="footer-box qr-box">
-          ${qrDataUrl ? `
-          <div class="qr-frame">
-            <img src="${qrDataUrl}" alt="UPI QR" />
+        <div class="terms-sign-row">
+          <div class="terms-panel">
+            <div class="box-title">TERMS &amp; CONDITIONS:</div>
+            <div class="terms-list">
+              ${termsLines.map(line => `<div class="terms-item">${escapeHtml(line)}</div>`).join('')}
+            </div>
           </div>
-          <div class="qr-caption">SCAN TO PAY UPI</div>` : ''}
-        </div>
 
-        <div class="footer-box sign-box">
-          <div class="cust-accept-block">
-            <div class="box-title" style="margin-bottom:0;">CUSTOMER ACCEPTANCE</div>
-            <div class="sign-line"></div>
-            <div class="sign-sub">Signature / Seal</div>
-          </div>
-          <div class="auth-block">
-            <div class="for-company">For ${escapeHtml(companyName)}</div>
-            <div class="sign-line"></div>
-            <div class="sign-sub">Authorised Signatory</div>
+          <div class="sign-box">
+            <div class="cust-accept-block">
+              <div class="box-title">CUSTOMER ACCEPTANCE</div>
+              <div class="sign-line"></div>
+              <div class="sign-sub">Signature / Seal</div>
+            </div>
+            <div class="auth-block">
+              <div class="for-company">For ${escapeHtml(companyName)}</div>
+              <div class="sign-line"></div>
+              <div class="sign-sub">Authorised Signatory</div>
+            </div>
           </div>
         </div>
       </div>
@@ -1097,6 +1173,7 @@ async function generateQuotationPdf(quotation, settings = {}, res = null) {
     financials,
     logoDataUrl,
     qrDataUrl,
+    upiId,
     fontCss
   });
   const tHtml = Date.now();

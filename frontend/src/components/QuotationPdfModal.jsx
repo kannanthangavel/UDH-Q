@@ -9,6 +9,7 @@ import { numberToIndianWords } from '../utils/numberToWords';
 import { formatToDMY } from '../utils/dateHelper';
 import { calculateQuotationFinancials } from '../utils/quotationEngine';
 import { generateDynamicQrDataUrl } from '../services/qrService';
+import { IndianBankBadge, UpiAppsStrip } from './PaymentBrandLogos';
 
 export default function QuotationPdfModal({ quotation, whatsappOnly = false, onClose, onEdit, onDelete, onGoToQuotes, onNewQuotation, onShareWhatsApp }) {
   if (!quotation) return null;
@@ -453,35 +454,49 @@ export default function QuotationPdfModal({ quotation, whatsappOnly = false, onC
               </div>
             </div>
 
-            {/* 2. BANK DETAILS & TERMS HORIZONTAL COLUMNS (FULL WIDTH) */}
-            <div className="mt-3 bg-slate-50/90 border border-slate-200 rounded-xl p-3 shadow-2xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-stretch">
-                {/* Col 1: Bank & Settlement (Executive Structure with IDIB000P155) */}
-                <div className="space-y-0.5 text-[11px] text-slate-800 border-r border-slate-200/80 pr-2">
-                  <span className="text-[9px] font-black text-[#004D40] uppercase tracking-wider block mb-1">
-                    BANK DETAILS:
-                  </span>
-                  <p className="font-extrabold text-slate-900 leading-tight">{settings?.bank_account_name || 'Udhayam Agencies'}</p>
-                  <p className="font-mono font-bold text-slate-900 leading-tight">Acc Number: {settings?.bank_account_no || '6659330152'}</p>
-                  <p className="text-slate-700 leading-tight">{settings?.bank_name ? `${settings.bank_name} | ${settings.bank_branch || 'Perundurai Branch'}` : 'Indian Bank | Perundurai Branch'}</p>
-                  <p className="font-bold text-[#004D40] leading-tight">IFSC Code: {settings?.bank_ifsc?.replace(/^IFSC\s*(Code)?\s*[:\-]\s*/i, '') || 'IDIB000P155'}</p>
+            {/* 2. BANK DETAILS WITH INDIAN BANK LOGO + PAYMENT QR & UPI APPS + TERMS & SIGNATORY */}
+            <div className="mt-3 bg-white border border-slate-300 rounded-xl overflow-hidden shadow-2xs">
+              <div className="grid grid-cols-1 md:grid-cols-2 border-b border-slate-300">
+                {/* Left: Bank Details + Indian Bank Logo */}
+                <div className="p-3 md:border-r border-slate-300 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-black text-[#004D40] uppercase tracking-wider">
+                      Bank Details
+                    </span>
+                    {/indian\s*bank/i.test(settings?.bank_name || 'Indian Bank') && <IndianBankBadge compact />}
+                  </div>
+                  <div className="grid grid-cols-[78px_1fr] gap-x-2 gap-y-0.5 text-[11px] leading-snug">
+                    <span className="text-slate-600 font-semibold">Name:</span>
+                    <span className="font-extrabold text-slate-900">{settings?.bank_account_name || 'Udhayam Agencies'}</span>
+                    <span className="text-slate-600 font-semibold">IFSC Code:</span>
+                    <span className="font-bold text-[#004D40] font-mono">
+                      {settings?.bank_ifsc?.replace(/^IFSC\s*(Code)?\s*[:\-]\s*/i, '') || 'IDIB000P155'}
+                    </span>
+                    <span className="text-slate-600 font-semibold">Account No:</span>
+                    <span className="font-mono font-bold text-slate-900">{settings?.bank_account_no || '6659330152'}</span>
+                    <span className="text-slate-600 font-semibold">Bank:</span>
+                    <span className="font-bold text-slate-800">
+                      {settings?.bank_name ? `${settings.bank_name}, ${settings.bank_branch || 'Perundurai Branch'}` : 'Indian Bank, Perundurai Branch'}
+                    </span>
+                  </div>
                 </div>
 
-                {/* Col 2: Terms & Conditions */}
-                <div className="text-[10px] text-slate-600 border-r border-slate-200/80 pr-2 space-y-1">
-                  <span className="text-[9px] font-black text-[#00545C] uppercase tracking-wider block mb-1">
-                    TERMS & CONDITIONS:
-                  </span>
-                  <p className="line-clamp-4 leading-relaxed whitespace-pre-line text-[9px] text-slate-600">
-                    {(quotation.notes && !/auto-generated|test_msg|^Optech Quote\s*#|^Converted from Optech/i.test(quotation.notes))
-                      ? quotation.notes
-                      : '1. Quotation valid for 15 days from date of issue.\n2. Goods once sold will not be taken back or exchanged.\n3. 100% payment on delivery / as per agreed terms.\n4. Subject to Perundurai jurisdiction only.'}
-                  </p>
-                </div>
+                {/* Right: Payment QR Code + UPI ID + UPI Apps Logos */}
+                <div className="p-3 flex items-center justify-between gap-3">
+                  <div className="space-y-1.5 min-w-0">
+                    <span className="text-[10px] font-black text-[#004D40] uppercase tracking-wider block">
+                      Payment QR Code
+                    </span>
+                    <div className="text-[11px] leading-tight">
+                      <span className="text-slate-600 font-semibold block">UPI ID:</span>
+                      <span className="font-mono font-extrabold text-slate-900 break-all">
+                        {quotation.upi_id || settings?.upi_id || 'paytmqr6vc6b5@ptys'}
+                      </span>
+                    </div>
+                    <UpiAppsStrip compact />
+                  </div>
 
-                {/* Col 3: Official Paytm / Dynamic UPI QR Code */}
-                <div className="flex flex-col items-center justify-center border-r border-slate-200/80 pr-2">
-                  <div className="bg-white p-1 rounded-lg border border-slate-200 shadow-2xs flex flex-col items-center">
+                  <div className="bg-white p-1 rounded-lg border border-slate-200 shadow-2xs flex flex-col items-center flex-shrink-0">
                     <img
                       src={
                         settings?.payment_qr_code_data ||
@@ -495,18 +510,38 @@ export default function QuotationPdfModal({ quotation, whatsappOnly = false, onC
                         e.target.src = dynamicQrUrl || getUploadUrl('/uploads/qr/default_upi_qr.png');
                       }}
                     />
-                    <span className="text-[7.5px] font-black text-[#00545C] mt-0.5 uppercase tracking-wider">
+                    <span className="text-[7px] font-black text-[#00545C] mt-0.5 uppercase tracking-wider">
                       SCAN TO PAY UPI
                     </span>
                   </div>
                 </div>
+              </div>
 
-                {/* Col 4: Authorised Signatory */}
-                <div className="flex flex-col justify-between text-right text-[11px] text-slate-700 pl-2 py-0.5">
-                  <p className="font-extrabold text-[#00545C] text-xs">For {settings?.company_name || 'UDHAYAM AGENCIES'}</p>
-                  <div className="mt-auto">
-                    <div className="border-b border-dashed border-slate-400 w-32 h-5 ml-auto"></div>
-                    <p className="text-[9px] font-bold text-slate-500 mt-1">Authorised Signatory</p>
+              {/* Terms & Conditions + Signatory Row */}
+              <div className="bg-slate-50/90 grid grid-cols-1 md:grid-cols-12">
+                <div className="md:col-span-7 p-3 md:border-r border-slate-200 space-y-1">
+                  <span className="text-[9px] font-black text-[#00545C] uppercase tracking-wider block">
+                    TERMS &amp; CONDITIONS:
+                  </span>
+                  <p className="leading-relaxed whitespace-pre-line text-[9.5px] text-slate-600">
+                    {(quotation.notes && !/auto-generated|test_msg|^Optech Quote\s*#|^Converted from Optech/i.test(quotation.notes))
+                      ? quotation.notes
+                      : '1. Quotation valid for 15 days from date of issue.\n2. Goods once sold will not be taken back or exchanged.\n3. 100% payment on delivery / as per agreed terms.\n4. Subject to Perundurai jurisdiction only.'}
+                  </p>
+                </div>
+
+                <div className="md:col-span-5 p-3 flex justify-between items-end gap-4 text-[11px] text-slate-700">
+                  <div>
+                    <span className="text-[9px] font-black text-[#00545C] uppercase tracking-wider block">
+                      CUSTOMER ACCEPTANCE
+                    </span>
+                    <div className="border-b border-dashed border-slate-400 w-24 h-6"></div>
+                    <p className="text-[8.5px] font-bold text-slate-500 mt-1">Signature / Seal</p>
+                  </div>
+                  <div className="text-right">
+                    <p className="font-extrabold text-[#00545C] text-[10px]">For {settings?.company_name || 'UDHAYAM AGENCIES'}</p>
+                    <div className="border-b border-dashed border-slate-400 w-28 h-5 ml-auto"></div>
+                    <p className="text-[8.5px] font-bold text-slate-500 mt-1">Authorised Signatory</p>
                   </div>
                 </div>
               </div>
