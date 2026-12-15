@@ -133,7 +133,7 @@ table.settle-table thead th {
 table.settle-table thead th:last-child { border-right: none; }
 
 table.settle-table tbody td {
-  padding: ${isA5 ? '7px 7px' : '10px 10px'};
+  padding: ${isA5 ? '7px 7px' : '9px 10px'};
   font-size: ${isA5 ? '8.5px' : '10px'};
   font-weight: 700;
   color: #0F172A;
@@ -142,6 +142,39 @@ table.settle-table tbody td {
 }
 
 table.settle-table tbody td:last-child { border-right: none; }
+
+.remarks-row {
+  border-top: 1px solid #CBD5E1;
+  background: #F8FAFC;
+  padding: ${isA5 ? '7px 9px' : '9px 12px'};
+}
+
+.remarks-label {
+  font-size: ${isA5 ? '7.2px' : '8.5px'};
+  font-weight: 800;
+  color: #0B4A3A;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-bottom: 3px;
+}
+
+.remarks-body {
+  font-size: ${isA5 ? '8.2px' : '9.6px'};
+  color: #0F172A;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.remarks-sub {
+  margin-top: 3px;
+  font-size: ${isA5 ? '7.8px' : '9.2px'};
+  color: #334155;
+  font-weight: 600;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 
 .spacer-grow { flex: 1 0 auto; }
 </style>
@@ -174,21 +207,25 @@ table.settle-table tbody td:last-child { border-right: none; }
       <table class="settle-table">
         <thead>
           <tr>
-            <th style="width:20%">BILL / REF NO</th>
-            <th style="width:18%">PAYMENT MODE</th>
-            <th style="width:30%">ON ACCOUNT / TXN REF</th>
-            <th style="width:32%">REMARKS / NARRATION</th>
+            <th style="width:28%">PAYMENT MODE</th>
+            <th style="width:42%">ON ACCOUNT / TXN REF</th>
+            <th style="width:30%">SETTLEMENT TYPE</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td>${escapeHtml(billNo)}</td>
             <td style="color:#0B4A3A;">${escapeHtml(payMode.toUpperCase())}</td>
             <td>${escapeHtml(refNo)}</td>
-            <td style="font-weight:600;color:#334155;">${escapeHtml(noteText)}</td>
+            <td>${hasBalance ? 'Part Bill Settlement' : 'Full Settlement'}</td>
           </tr>
         </tbody>
       </table>
+
+      <div class="remarks-row">
+        <div class="remarks-label">BILL REFERENCES &amp; REMARKS:</div>
+        ${receipt.bill_no && String(receipt.bill_no).trim() ? `<div class="remarks-body"><strong>Bill / Invoice No(s):</strong> <span>${escapeHtml(String(receipt.bill_no).trim())}</span></div>` : ''}
+        <div class="${receipt.bill_no && String(receipt.bill_no).trim() ? 'remarks-sub' : 'remarks-body'}"><strong>Remarks:</strong> <span>${escapeHtml(noteText)}</span></div>
+      </div>
     </div>
 
     <div class="receipt-hero-grid">

@@ -284,7 +284,7 @@ export default function Receipts() {
                         <div className="text-[11px] text-slate-400">{r.customer_phone}</div>
                       )}
                     </td>
-                    <td className="py-3.5 px-4 font-mono text-slate-700">
+                    <td className="py-3.5 px-4 font-mono text-slate-700 max-w-[180px] truncate" title={r.bill_no || ''}>
                       {r.bill_no || '—'}
                     </td>
                     <td className="py-3.5 px-4">
@@ -427,7 +427,7 @@ export default function Receipts() {
                 )}
               </div>
 
-              {/* Phone & Bill No */}
+              {/* Phone & Payment Date */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Customer Phone</label>
@@ -440,13 +440,13 @@ export default function Receipts() {
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Bill / Invoice No</label>
-                  <input
-                    type="text"
+                  <label className="block font-bold text-slate-700 mb-1">Bill / Invoice No(s)</label>
+                  <textarea
+                    rows={2}
                     value={billNo}
                     onChange={(e) => setBillNo(e.target.value)}
-                    placeholder="e.g. UD23056"
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#00545C]"
+                    placeholder="e.g. UD23056 or B.34864, 34869, ..."
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#00545C] font-mono text-xs"
                   />
                 </div>
               </div>
@@ -573,12 +573,12 @@ export default function Receipts() {
                 <label className="block font-bold text-slate-700 mb-1">
                   Payment Remarks / Notes (Optional)
                 </label>
-                <input
-                  type="text"
+                <textarea
+                  rows={2}
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder="e.g. Cleared bill in full / advance settlement"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#00545C]"
+                  placeholder="e.g. Cleared bill in full / (Rs:99774 LES S/R NO:494 Rs:1381=Rs:98393)"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#00545C] text-xs"
                 />
               </div>
 

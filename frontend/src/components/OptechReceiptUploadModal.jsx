@@ -506,47 +506,48 @@ export default function OptechReceiptUploadModal({ isOpen, onClose, onReceiptCre
                     </div>
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Bill / Invoice No</label>
+                    <label className="block font-bold text-slate-700 mb-1">Txn / Cheque / On Account</label>
                     <input
                       type="text"
-                      value={billNo}
-                      onChange={(e) => setBillNo(e.target.value)}
-                      placeholder="e.g. UD12345"
+                      value={referenceNo}
+                      onChange={(e) => setReferenceNo(e.target.value)}
+                      placeholder="e.g. INDIAN BANK, PERUNDURAI / UPI Ref"
                       className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#00545C]"
                     />
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Payment Mode</label>
-                    <div className="flex flex-wrap gap-1">
-                      {['UPI', 'Cash', 'Cheque', 'Bank Transfer'].map((mode) => (
-                        <button
-                          key={mode}
-                          type="button"
-                          onClick={() => setPaymentMode(mode)}
-                          className={`text-[11px] font-extrabold px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer ${
-                            paymentMode === mode
-                              ? 'bg-[#00545C] text-white'
-                              : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
-                          }`}
-                        >
-                          {mode}
-                        </button>
-                      ))}
-                    </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Payment Mode</label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {['UPI', 'Cash', 'Cheque', 'Bank Transfer'].map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setPaymentMode(mode)}
+                        className={`text-[11px] font-extrabold px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                          paymentMode === mode
+                            ? 'bg-[#00545C] text-white'
+                            : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {mode}
+                      </button>
+                    ))}
                   </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Txn / Cheque / Ref ID</label>
-                    <input
-                      type="text"
-                      value={referenceNo}
-                      onChange={(e) => setReferenceNo(e.target.value)}
-                      placeholder="e.g. UPI Ref / Cheque No"
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#00545C]"
-                    />
-                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Bill / Invoice No(s) <span className="font-normal text-slate-400">(supports 20+ comma-separated bills)</span>
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={billNo}
+                    onChange={(e) => setBillNo(e.target.value)}
+                    placeholder="e.g. B.34864, 34869, 34962, ..."
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-mono text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#00545C] leading-relaxed"
+                  />
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 p-3 bg-emerald-50/70 rounded-xl border border-emerald-200">
@@ -606,12 +607,12 @@ export default function OptechReceiptUploadModal({ isOpen, onClose, onReceiptCre
 
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Remarks / Narration</label>
-                  <input
-                    type="text"
+                  <textarea
+                    rows={2}
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Optional acknowledgement note"
-                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#00545C]"
+                    placeholder="e.g. (Rs:99774 LES S/R NO:494 Rs:1381=Rs:98393) / NEFT RECEIVED"
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#00545C] leading-relaxed"
                   />
                 </div>
               </div>

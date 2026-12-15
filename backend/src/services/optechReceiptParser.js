@@ -124,8 +124,8 @@ function parseOptechReceiptText(rawText, options = {}) {
   let customerPhone = '';
   let customerGstin = '';
   const customerAddressParts = [];
-  const billNos = [];
-  let explicitModeLine = '';
+  const billParts = [];
+  let paymentModeRawExplicit = '';
   let templateModeLine = '';
   let referenceNo = '';
   let onAccountOf = '';
@@ -134,13 +134,17 @@ function parseOptechReceiptText(rawText, options = {}) {
   let balanceAmount = null;
   let standaloneBoxAmount = null;
   const noteParts = [];
+
   let inCustomerBlock = false;
+  let inWordsBlock = false;
+  let inBodyBlock = false;
+  let inBillListBlock = false;
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i];
-    const line = rawLine.replace(/(\d),(\d)/g, '$1$2').trim();
+    const line = rawLine.replace(/(\d),(\d{3}(?:,\d{3}|\.\d+)?\b)/g, '$1$2').trim();
 
-    // Receipt / Voucher Number (anywhere on line, ignoring GSTIN/PAN/A/C/Bill)
+    // Receipt / Voucher Number
     if (!optechReceiptNo) {
       const recMatch = line.match(/(?:Receipt\s*No\.?|Rec\.?\s*No\.?|Voucher\s*No\.?|Vch\.?\s*No\.?|Vr\.?\s*No\.?)\s*[:\-]\s*([A-Za-z0-9\-\/]+)/i)
         || line.match(/^No\.?\s*[:\-]\s*([A-Za-z0-9\-\/]+)/i);
@@ -163,7 +167,7 @@ function parseOptechReceiptText(rawText, options = {}) {
       }
     }
 
-    // Customer GSTIN inside customer block (never overwrite with shop GSTIN 33AADFU6496M1ZJ)
+    // Customer GSTIN inside customer block (ignoring shop GSTIN)
     const gstinMatch = line.match(/\bGSTIN\s*[:\-]?\s*([0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1})\b/i);
     if (gstinMatch && gstinMatch[1].toUpperCase() !== '33AADFU6496M1ZJ') {
       customerGstin = gstinMatch[1].toUpperCase();
@@ -172,7 +176,7 @@ function parseOptechReceiptText(rawText, options = {}) {
     }
 
     // Customer block start ("To. M/s.EASTERN ENGINEERS" or "Received From : ...")
-    if (!customerName) {
+    if (!customerName && !inBodyBlock) {
       const partyMatch = line.match(/^(?:Received\s+with\s+thanks\s+from|Received\s+From|Party\s*Name|Party|Customer\s*Name|Customer|Client|Account|To\.?(?:\s*M\/s\.?)?|M\/s\.?)\s*[:\-]?\s*(.+)$/i);
       if (partyMatch && !/UDHAYAM\s+AGENCIES/i.test(partyMatch[1])) {
         const candidate = cleanCustomerPartyName(partyMatch[1]);
@@ -188,28 +192,50 @@ function parseOptechReceiptText(rawText, options = {}) {
     const phoneMatch = line.match(/(?:Ph(?:one)?|Mob(?:ile)?|Cell|Contact)\s*[:.\-]?\s*(?:\+91[\s\-]?)?([6-9]\d{9})\b/i);
     if (phoneMatch && !SHOP_PHONES.has(phoneMatch[1])) {
       customerPhone = phoneMatch[1];
-    } else if (!customerPhone && !HEADER_NOISE_RE.test(line)) {
+      continue;
+    } else if (!customerPhone && !inBodyBlock && !HEADER_NOISE_RE.test(line)) {
       const barePhone = line.match(/\b([6-9]\d{9})\b/);
       if (barePhone && !SHOP_PHONES.has(barePhone[1])) {
         customerPhone = barePhone[1];
       }
     }
 
-    // Stop address collection on structural payment/ledger/date lines
+    // Amount in words continuation tracking ("The sum of Rupees ... AND \n ... ONLY")
+    if (/^The\s+sum\s+of\s+/i.test(rawLine)) {
+      inCustomerBlock = false;
+      inBodyBlock = true;
+      inWordsBlock = !/\bOnly$/i.test(rawLine);
+      continue;
+    }
+    if (inWordsBlock) {
+      if (/\bOnly$/i.test(rawLine) || /^[A-Z\s-]+ONLY$/i.test(rawLine)) {
+        inWordsBlock = false;
+      }
+      continue;
+    }
+
+    // Customer address collection before body begins
     if (inCustomerBlock) {
       if (
-        /^(?:The\s+sum\s+of|By\s+(?:Cheque|Cash|UPI|NEFT|RTGS|Bank)|On\s+Account|Pre\s*Amt|Rcvd\s*Amt|Bal\s*Amt|Rs\.?\s*[\d,.]+|₹|Bill|Invoice|Inv|Payment|Pay\s*Mode|Mode|Ref|Txn|UTR|Chq|Cheque|Amount|Received|Balance|Net|Total|Narration|Remarks|Notes|S\.?No|Sl\.?\s*No|Receipt\s*No|Date|GSTIN)/i.test(line)
+        /^(?:By\s+(?:Cheque|Cash|UPI|NEFT|RTGS|Bank)|On\s+Account|Pre\.?\s*Amt|Rcvd\.?\s*Amt|Bal\.?\s*Amt|Rs\.?\s*[\d,.]+|₹|Bill|Invoice|Inv|Payment|Pay\s*Mode|Mode|Ref|Txn|UTR|Chq|Cheque|Amount|Received|Balance|Net|Total|Narration|Remarks|Notes|S\.?No|Sl\.?\s*No|Receipt\s*No|Date|GSTIN)/i.test(line)
       ) {
         inCustomerBlock = false;
-      } else if (!HEADER_NOISE_RE.test(line) && !phoneMatch) {
+      } else if (!HEADER_NOISE_RE.test(line)) {
         const cleanAddr = line.replace(/\b(?:GSTIN|PAN|Date|Receipt\s*No)\s*[:\-].*$/i, '').trim();
         if (cleanAddr && cleanAddr.length >= 2 && cleanAddr !== customerName) {
           customerAddressParts.push(cleanAddr);
+          continue;
         }
       }
     }
 
-    // Optech "Pre Amt: 279092.00 Rcvd Amt: 150000.00 Bal Amt: 129092.00" (can all be on one line)
+    // Stop body capture on footer/ledger summary lines
+    if (/^(?:Pre\.?\s*Amt|Rcvd\.?\s*Amt|Bal\.?\s*Amt|Received\s+Receipt|For\s+UDHAYAM|Signature\b)/i.test(line)) {
+      inBodyBlock = false;
+      inBillListBlock = false;
+    }
+
+    // Optech "Pre Amt: 208615.00 Rcvd Amt: 98393.00 Bal Amt: 110222.00"
     const preAmtMatch = line.match(/\bPre\.?\s*Amt\.?\s*[:\-]\s*(?:Rs\.?|₹|INR)?\s*([\d.]+)/i);
     if (preAmtMatch) {
       const val = parseNumericAmount(preAmtMatch[1]);
@@ -225,6 +251,9 @@ function parseOptechReceiptText(rawText, options = {}) {
       const val = parseNumericAmount(balAmtMatch[1]);
       if (val !== null) balanceAmount = val;
     }
+    if (preAmtMatch || rcvdAmtMatch || balAmtMatch) {
+      continue;
+    }
 
     // Optech "By Cheque On Account of : INDIAN BANK, PERUNDURAI"
     const byOnAcctMatch = line.match(/^By\s+([A-Za-z \/]+?)\s+On\s+Account\s+of\s*[:\-]\s*(.+)$/i);
@@ -232,55 +261,73 @@ function parseOptechReceiptText(rawText, options = {}) {
       templateModeLine = byOnAcctMatch[1].trim();
       onAccountOf = byOnAcctMatch[2].trim();
       if (!referenceNo && onAccountOf) referenceNo = onAccountOf;
+      inBodyBlock = true;
       continue;
     }
 
-    // Standalone "On Account of : ..."
     const onAcctOnlyMatch = line.match(/^On\s+Account\s+of\s*[:\-]\s*(.+)$/i);
     if (onAcctOnlyMatch && onAcctOnlyMatch[1]) {
       onAccountOf = onAcctOnlyMatch[1].trim();
       if (!referenceNo) referenceNo = onAccountOf;
+      inBodyBlock = true;
       continue;
     }
 
-    // Standalone boxed Optech amount: "Rs.150000.00" / "₹ 150000.00"
+    // Standalone boxed Optech amount: "Rs.98,393.00"
     const standaloneRsMatch = line.match(/^(?:Rs\.?|₹|INR)\s*([\d.]+)$/i);
     if (standaloneRsMatch) {
       const val = parseNumericAmount(standaloneRsMatch[1]);
       if (val && val > 0) standaloneBoxAmount = val;
+      inBodyBlock = true;
+      continue;
     }
 
-    // Bill / Invoice No
-    const billMatch = line.match(/(?:Against\s*Bill|Ref\.?\s*Bill|Bill\s*No\.?|Invoice\s*No\.?|Inv\.?\s*No\.?)\s*[:\-]\s*([A-Za-z0-9\-\/, ]+?)(?:\s+(?:Date|Mode|Amt|Amount|$))/i)
-      || line.match(/^(?:Against\s*Bill|Ref\.?\s*Bill|Bill\s*No\.?|Invoice\s*No\.?|Inv\.?\s*No\.?)\s*[:\-]\s*([A-Za-z0-9\-\/, ]+)$/i);
+    // Explicit Bill / Invoice No label
+    const billMatch = rawLine.match(/(?:Against\s*Bill|Ref\.?\s*Bill|Bill\s*No\.?|Invoice\s*No\.?|Inv\.?\s*No\.?)\s*[:\-]\s*([A-Za-z0-9\-\/, .]+?)(?:\s+(?:Date|Mode|Amt|Amount|$))/i)
+      || rawLine.match(/^(?:Against\s*Bill|Ref\.?\s*Bill|Bill\s*No\.?|Invoice\s*No\.?|Inv\.?\s*No\.?)\s*[:\-]\s*([A-Za-z0-9\-\/, .]+)$/i);
     if (billMatch && billMatch[1]) {
       const bVal = billMatch[1].trim();
-      if (bVal && !billNos.includes(bVal)) billNos.push(bVal);
+      if (bVal && !billParts.includes(bVal)) billParts.push(bVal);
+      inBodyBlock = true;
+      continue;
     }
+
+    // Optech compact multi-bill list ("B.34864, 34869, 34962, ..." and wrapped numeric continuation lines)
+    if (inBodyBlock && (/^B\.\s*\d+/i.test(rawLine) || (inBillListBlock && /^\d[\d,\s\-A-Za-z\/]{3,}$/.test(rawLine) && !/[=()]/.test(rawLine)))) {
+      inBillListBlock = true;
+      const cleanedBills = rawLine.replace(/,?\s*$/, '').trim();
+      if (cleanedBills) billParts.push(cleanedBills);
+      continue;
+    }
+    inBillListBlock = false;
 
     // Tabular Bill Settlement Row: "1  UD12345  18/11/2026  15000.00  10000.00  5000.00"
     const billRowMatch = line.match(/^\d{1,3}\s+([A-Za-z0-9\-\/]{2,20})\s+\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}\s+[\d.]+\s+([\d.]+)(?:\s+([\d.]+))?$/);
     if (billRowMatch) {
-      if (!billNos.includes(billRowMatch[1])) billNos.push(billRowMatch[1]);
+      if (!billParts.includes(billRowMatch[1])) billParts.push(billRowMatch[1]);
       if (amountPaid === null) amountPaid = parseNumericAmount(billRowMatch[2]);
       if (balanceAmount === null && billRowMatch[3] !== undefined) balanceAmount = parseNumericAmount(billRowMatch[3]);
+      continue;
     }
 
-    // Payment Mode (explicit NEFT/RTGS/UPI/Cash narration overrides static Optech "By Cheque" label)
+    // Payment Mode (explicit NEFT/RTGS/UPI/Cash overrides static Optech "By Cheque" label)
     const modeMatch = line.match(/(?:Payment\s*Mode|Pay\s*Mode|Mode\s*of\s*Payment|Mode|Paid\s*By)\s*[:\-]\s*([A-Za-z \/()]+)/i);
-    if (modeMatch && !explicitModeLine) {
-      explicitModeLine = modeMatch[1].trim();
-    } else if (/\b(?:NEFT|RTGS|IMPS|UPI|GPay|Google\s*Pay|PhonePe|Paytm|Cash\s*Received)\b/i.test(line)) {
-      explicitModeLine = line;
-      if (!/Payment\s*Mode|Mode/i.test(line) && !HEADER_NOISE_RE.test(line)) {
-        noteParts.push(line);
+    if (modeMatch && !paymentModeRawExplicit) {
+      paymentModeRawExplicit = modeMatch[1].trim();
+      continue;
+    } else if (/\b(?:NEFT|RTGS|IMPS|UPI|GPay|Google\s*Pay|PhonePe|Paytm|Cash\s*Received)\b/i.test(rawLine)) {
+      paymentModeRawExplicit = rawLine;
+      if (!/Payment\s*Mode|Mode/i.test(rawLine) && !HEADER_NOISE_RE.test(rawLine)) {
+        noteParts.push(rawLine);
       }
+      continue;
     }
 
     // Reference / Transaction / Cheque No
     const refMatch = line.match(/(?:Txn\.?\s*(?:ID|No\.?)|Transaction\s*(?:ID|No\.?)|UTR\s*(?:No\.?)?|Cheque\s*No\.?|Chq\.?\s*No\.?|DD\s*No\.?|Ref\.?\s*(?:ID|No\.?)|Reference\s*(?:ID|No\.?))\s*[:\-]\s*([A-Za-z0-9\-\/]+)/i);
     if (refMatch && !/Bill/i.test(line)) {
       referenceNo = refMatch[1].trim();
+      continue;
     }
 
     // Amount Paid / Received (labeled)
@@ -288,11 +335,13 @@ function parseOptechReceiptText(rawText, options = {}) {
     if (paidMatch) {
       const val = parseNumericAmount(paidMatch[1]);
       if (val && val > 0) amountPaid = val;
+      continue;
     } else if (amountPaid === null) {
       const genericAmtMatch = line.match(/^Amount\s*[:\-]\s*(?:Rs\.?|₹|INR)?\s*([\d.]+)/i);
       if (genericAmtMatch) {
         const val = parseNumericAmount(genericAmtMatch[1]);
         if (val && val > 0) amountPaid = val;
+        continue;
       }
     }
 
@@ -301,12 +350,19 @@ function parseOptechReceiptText(rawText, options = {}) {
     if (balMatch) {
       const val = parseNumericAmount(balMatch[1]);
       if (val !== null) balanceAmount = val;
+      continue;
     }
 
-    // Narration / Remarks / Notes
-    const noteMatch = line.match(/^(?:Narration|Remarks|Notes|Being)\s*[:\-]?\s*(.+)$/i);
+    // Explicit Narration / Remarks / Notes label
+    const noteMatch = rawLine.match(/^(?:Narration|Remarks|Notes|Being)\s*[:\-]?\s*(.+)$/i);
     if (noteMatch && noteMatch[1]) {
       noteParts.push(noteMatch[1].trim());
+      continue;
+    }
+
+    // Capture free-form body remarks / return adjustments like "(Rs:99774 LES S/R NO:494 Rs:1381=Rs:98393)"
+    if (inBodyBlock && !HEADER_NOISE_RE.test(rawLine) && !/^Receipt\s*No|^Date\b|^GSTIN\b/i.test(rawLine)) {
+      noteParts.push(rawLine);
     }
   }
 
@@ -314,15 +370,12 @@ function parseOptechReceiptText(rawText, options = {}) {
     amountPaid = standaloneBoxAmount;
   }
 
-  // Fallback for Amount Paid from Indian Words line ("The sum of Rupees ONE LAKH FIFTY THOUSAND ONLY")
+  // Fallback for Amount Paid from Indian Words line
   if (!amountPaid || amountPaid <= 0) {
     const wordsAmt = parseIndianWordsAmount(rawText);
     if (wordsAmt > 0) amountPaid = wordsAmt;
   }
 
-  // Compute missing Pre Amt cleanly if Rcvd + Bal exist? Only set Pre Amt when explicitly extracted so UI shows genuine numbers.
-
-  // Last fallback for Customer Name from filename if still blank
   if (!customerName && options.filename) {
     const base = String(options.filename)
       .replace(/\.pdf$/i, '')
@@ -335,8 +388,12 @@ function parseOptechReceiptText(rawText, options = {}) {
     }
   }
 
-  const effectiveModeSource = explicitModeLine || templateModeLine;
+  const effectiveModeSource = paymentModeRawExplicit || templateModeLine;
   const dedupedNotes = [...new Set(noteParts.filter(Boolean))].join(' | ');
+  const combinedBills = billParts
+    .map(b => b.replace(/,?\s*$/, '').trim())
+    .filter(Boolean)
+    .join(', ');
 
   const parsedReceipt = {
     optech_receipt_no: optechReceiptNo,
@@ -344,7 +401,7 @@ function parseOptechReceiptText(rawText, options = {}) {
     customer_phone: customerPhone,
     customer_address: customerAddressParts.join(', '),
     customer_gstin: customerGstin,
-    bill_no: billNos.join(', '),
+    bill_no: combinedBills,
     payment_date: paymentDate || todayYmd,
     payment_mode: normalizePaymentMode(effectiveModeSource),
     reference_no: referenceNo,

@@ -25,6 +25,52 @@ function buildOptechReceiptPdf(lines) {
   });
 }
 
+test('parseOptechReceiptText extracts real Optech Receipt #2039 with 23 multi-line bills & S/R remarks cleanly', () => {
+  const realOptech2039 = `
+    UDHAYAM AGENCIES
+    41/10,M.R. Complex,
+    Old Bus Stand Road,
+    perundurai
+    udhayamagency2013@gmail.com
+    RECEIPT
+    Receipt No : 2039
+    Date : 23/11/2026
+    To. M/s.AP ENGINEERS
+    SIPCOT, PERUNDURAI ERODE (DT)
+    Ph: 9789258666
+    GSTIN : 33AGTPB7732P1ZU
+    The sum of Rupees NINETY EIGHT THOUSAND THREE HUNDRED AND
+    NINETY THREE ONLY
+    By Cheque On Account of : INDIAN BANK, PERUNDURAI
+    Rs.98,393.00
+    B.34864, 34869, 34962, 35487, 35506, 35731, 35742, 35943
+    36055, 36336, 36415, 36875, 36909, 37045, 37606, 37829, 38094
+    38191, 38362, 38435, 38437, 38467, 38629
+    (Rs:99774 LES S/R NO:494 Rs:1381=Rs:98393)
+    Pre Amt: 208615.00 Rcvd Amt: 98393.00 Bal Amt: 110222.00
+    Received Receipt For UDHAYAM AGENCIES
+    Signature Signature
+  `;
+
+  const { receipt, warnings } = parseOptechReceiptText(realOptech2039);
+  assert.equal(receipt.optech_receipt_no, '2039');
+  assert.equal(receipt.payment_date, '2026-11-23');
+  assert.equal(receipt.customer_name, 'AP ENGINEERS');
+  assert.equal(receipt.customer_phone, '9789258666');
+  assert.equal(receipt.customer_gstin, '33AGTPB7732P1ZU');
+  assert.match(receipt.customer_address, /SIPCOT, PERUNDURAI/i);
+  assert.equal(receipt.payment_mode, 'Cheque');
+  assert.equal(receipt.reference_no, 'INDIAN BANK, PERUNDURAI');
+  assert.match(receipt.bill_no, /^B\.34864,.*38629$/);
+  assert.equal(receipt.bill_no.split(',').length, 23);
+  assert.match(receipt.notes, /LES S\/R NO:494/i);
+  assert.ok(!/NINETY THREE ONLY/i.test(receipt.notes), 'Amount in words line must not leak into notes');
+  assert.equal(receipt.previous_amount, 208615);
+  assert.equal(receipt.amount_paid, 98393);
+  assert.equal(receipt.balance_amount, 110222);
+  assert.equal(warnings.length, 0);
+});
+
 test('parseOptechReceiptText extracts real Optech Receipt #2252 (EASTERN ENGINEERS, NEFT, Pre/Rcvd/Bal Amt)', () => {
   const realOptech2252 = `
     UDHAYAM AGENCIES
