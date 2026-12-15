@@ -25,6 +25,45 @@ function buildOptechReceiptPdf(lines) {
   });
 }
 
+test('parseOptechReceiptText extracts real Optech Receipt #2252 (EASTERN ENGINEERS, NEFT, Pre/Rcvd/Bal Amt)', () => {
+  const realOptech2252 = `
+    UDHAYAM AGENCIES
+    41/10,M.R. Complex,
+    Old Bus Stand Road,
+    perundurai
+    udhayamagency2013@gmail.com
+    RECEIPT
+    Receipt No : 2252
+    Date : 14/12/2026
+    To. M/s.EASTERN ENGINEERS
+    SF NO 418,KARUKKANKATTUR PIRIVU KOVAI MA
+    Ph: 9994511808
+    GSTIN : 33BLRPS4392G3ZI
+    The sum of Rupees ONE LAKH FIFTY THOUSAND ONLY
+    By Cheque On Account of : INDIAN BANK, PERUNDURAI
+    Rs.1,50,000.00
+    NEFT RECEIVED
+    Pre Amt: 279092.00 Rcvd Amt: 150000.00 Bal Amt: 129092.00
+    Received Receipt For UDHAYAM AGENCIES
+    Signature Signature
+  `;
+
+  const { receipt, warnings } = parseOptechReceiptText(realOptech2252);
+  assert.equal(receipt.optech_receipt_no, '2252');
+  assert.equal(receipt.payment_date, '2026-12-14');
+  assert.equal(receipt.customer_name, 'EASTERN ENGINEERS');
+  assert.equal(receipt.customer_phone, '9994511808');
+  assert.equal(receipt.customer_gstin, '33BLRPS4392G3ZI');
+  assert.match(receipt.customer_address, /KARUKKANKATTUR PIRIVU/i);
+  assert.equal(receipt.payment_mode, 'Bank Transfer');
+  assert.equal(receipt.reference_no, 'INDIAN BANK, PERUNDURAI');
+  assert.equal(receipt.previous_amount, 279092);
+  assert.equal(receipt.amount_paid, 150000);
+  assert.equal(receipt.balance_amount, 129092);
+  assert.match(receipt.notes, /NEFT RECEIVED/i);
+  assert.equal(warnings.length, 0);
+});
+
 test('parseOptechReceiptText extracts standard Optech Receipt Voucher fields cleanly', () => {
   const sampleText = `
     (ORIGINAL)

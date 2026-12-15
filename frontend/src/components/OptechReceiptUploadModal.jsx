@@ -27,10 +27,12 @@ export default function OptechReceiptUploadModal({ isOpen, onClose, onReceiptCre
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [customerAddress, setCustomerAddress] = useState('');
+  const [customerGstin, setCustomerGstin] = useState('');
   const [billNo, setBillNo] = useState('');
   const [paymentDate, setPaymentDate] = useState(() => getTodayYMD());
   const [paymentMode, setPaymentMode] = useState('Cash');
   const [referenceNo, setReferenceNo] = useState('');
+  const [previousAmount, setPreviousAmount] = useState('0');
   const [amountPaid, setAmountPaid] = useState('');
   const [balanceAmount, setBalanceAmount] = useState('0');
   const [paperFormat, setPaperFormat] = useState(settings?.default_paper_format || 'A4');
@@ -75,10 +77,12 @@ export default function OptechReceiptUploadModal({ isOpen, onClose, onReceiptCre
     setCustomerName('');
     setCustomerPhone('');
     setCustomerAddress('');
+    setCustomerGstin('');
     setBillNo('');
     setPaymentDate(getTodayYMD());
     setPaymentMode('Cash');
     setReferenceNo('');
+    setPreviousAmount('0');
     setAmountPaid('');
     setBalanceAmount('0');
     setPaperFormat(settings?.default_paper_format || 'A4');
@@ -126,10 +130,12 @@ export default function OptechReceiptUploadModal({ isOpen, onClose, onReceiptCre
       setCustomerName(rec.customer_name || '');
       setCustomerPhone(rec.customer_phone || '');
       setCustomerAddress(rec.customer_address || '');
+      setCustomerGstin(rec.customer_gstin || '');
       setBillNo(rec.bill_no || '');
       setPaymentDate(toYMDString(rec.payment_date) || getTodayYMD());
       setPaymentMode(rec.payment_mode || 'Cash');
       setReferenceNo(rec.reference_no || '');
+      setPreviousAmount(rec.previous_amount != null ? String(rec.previous_amount) : '0');
       setAmountPaid(rec.amount_paid > 0 ? String(rec.amount_paid) : '');
       setBalanceAmount(rec.balance_amount != null ? String(rec.balance_amount) : '0');
       setNotes(rec.notes || '');
@@ -193,10 +199,12 @@ export default function OptechReceiptUploadModal({ isOpen, onClose, onReceiptCre
         customer_name: cleanName,
         customer_phone: cleanPhoneDigits || customerPhone.trim(),
         customer_address: customerAddress.trim(),
+        customer_gstin: customerGstin.trim().toUpperCase(),
         bill_no: billNo.trim(),
         payment_date: toYMDString(paymentDate) || getTodayYMD(),
         payment_mode: paymentMode,
         reference_no: referenceNo.trim(),
+        previous_amount: Math.max(0, parseFloat(previousAmount) || 0),
         amount_paid: paidNum,
         balance_amount: Math.max(0, parseFloat(balanceAmount) || 0),
         notes: notes.trim(),
@@ -424,7 +432,7 @@ export default function OptechReceiptUploadModal({ isOpen, onClose, onReceiptCre
                   <Building2 className="w-3.5 h-3.5 text-[#00545C]" />
                   <span>Customer Details</span>
                 </h4>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">Customer Name *</label>
                     <input
@@ -443,6 +451,16 @@ export default function OptechReceiptUploadModal({ isOpen, onClose, onReceiptCre
                       onChange={(e) => setCustomerPhone(e.target.value)}
                       placeholder="10-digit mobile"
                       className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#00545C]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Customer GSTIN</label>
+                    <input
+                      type="text"
+                      value={customerGstin}
+                      onChange={(e) => setCustomerGstin(e.target.value)}
+                      placeholder="e.g. 33BLRPS4392G3ZI"
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-mono uppercase text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#00545C]"
                     />
                   </div>
                   <div>
@@ -531,7 +549,18 @@ export default function OptechReceiptUploadModal({ isOpen, onClose, onReceiptCre
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 bg-emerald-50/70 rounded-xl border border-emerald-200">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 p-3 bg-emerald-50/70 rounded-xl border border-emerald-200">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Previous Amt (Rs.)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={previousAmount}
+                      onChange={(e) => setPreviousAmount(e.target.value)}
+                      placeholder="0.00"
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-bold text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#00545C]"
+                    />
+                  </div>
                   <div>
                     <label className="block font-extrabold text-emerald-900 mb-1">Amount Paid (Rs.) *</label>
                     <input
@@ -544,7 +573,7 @@ export default function OptechReceiptUploadModal({ isOpen, onClose, onReceiptCre
                     />
                   </div>
                   <div>
-                    <label className="block font-extrabold text-amber-900 mb-1">Remaining Balance (Rs.)</label>
+                    <label className="block font-extrabold text-amber-900 mb-1">Balance Due (Rs.)</label>
                     <input
                       type="number"
                       step="0.01"

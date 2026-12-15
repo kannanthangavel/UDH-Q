@@ -216,116 +216,9 @@ async function resolveLaunchOptions() {
   return { headless: true, args: baseArgs };
 }
 
-function buildQuotationHtml({ quotation, settings, financials, logoDataUrl, qrDataUrl, upiId = 'paytmqr6vc6b5@ptys', fontCss }) {
-  const isA5 = quotation.paper_format === 'A5';
-
-  const companyName = settings.company_name || 'UDHAYAM AGENCIES';
-  const companyDivision = settings.company_division || 'PAINT DIVISION';
-  const companyAddress = settings.company_address || '41/10, KMR Complex, Old Bus Stand Road, Perundurai, Erode - 638052';
-  const companyPhone = settings.company_phone || '+91 97156 22499';
-  const companyGstin = settings.company_gstin || '33AADFU6496M1ZJ';
-
-  const quoteNo = quotation.quotation_number || 'UDQ-2026-0001';
-  const defaultDays = Math.max(1, parseInt(settings.default_validity_days, 10) || 7);
-  const quoteDate = formatToDMY(quotation.quotation_date) || formatToDMY(new Date());
-  const validDate = formatToDMY(quotation.validity_date, quotation.quotation_date, defaultDays);
-  const effectiveValidDays = computeValidityDays(
-    quotation.quotation_date || new Date(),
-    quotation.validity_date || validDate,
-    quotation.validity_days || defaultDays
-  );
-  const termsText = (quotation.payment_terms || 'CASH').trim().toUpperCase();
-  const isCredit = /credit/i.test(termsText);
-
-  const custName = quotation.customer_name || 'Valued Customer';
-  const custPhone = quotation.customer_phone && String(quotation.customer_phone).trim() !== '-'
-    ? String(quotation.customer_phone).trim()
-    : '';
-  const custGstin = quotation.customer_gstin && String(quotation.customer_gstin).trim() !== '-'
-    ? String(quotation.customer_gstin).trim()
-    : '';
-  const custAddress = quotation.customer_address && String(quotation.customer_address).trim() !== '-'
-    ? String(quotation.customer_address).trim()
-    : '';
-
-  const bankAccName = settings.bank_account_name || 'Udhayam Agencies';
-  const bankAccNo = settings.bank_account_no || '6659330152';
-  const bankName = settings.bank_name || 'Indian Bank';
-  let bankBranch = settings.bank_branch || 'Perundurai Branch';
-  if (!bankBranch.toLowerCase().includes('branch')) bankBranch = `${bankBranch} Branch`;
-  const bankIfsc = (settings.bank_ifsc || 'IDIB000P155').trim().replace(/^IFSC\s*(Code)?\s*[:\-]\s*/i, '');
-
-  const rawNotes = (quotation.notes || '').trim();
-  const useCustomNotes =
-    rawNotes.length > 0 &&
-    !/auto-generated|test_msg|^Optech Quote\s*#|^Converted from Optech/i.test(rawNotes);
-  const syncedTermsSource = useCustomNotes
-    ? syncValidityTextInTerms(rawNotes, effectiveValidDays)
-    : buildDefaultTermsText(effectiveValidDays);
-  const termsLines = syncedTermsSource
-    .split(/\r?\n/)
-    .map(l => l.trim())
-    .filter(Boolean)
-    .slice(0, 5);
-
-  const items = financials.items || [];
-  const taxSlabs = financials.taxSlabs || [];
-  const amountInWords = financials.amountInWords || numberToIndianWords(financials.grandTotal);
-
-  const itemRowsHtml = items.map((item, idx) => {
-    const itemTaxRate = item.tax_percent != null && !isNaN(parseFloat(item.tax_percent))
-      ? parseFloat(item.tax_percent)
-      : (parseFloat(quotation.gst_rate) || 18);
-    const specs = (item.details || '').trim();
-
-    return `
-      <tr class="${idx % 2 === 0 ? 'row-even' : 'row-odd'}">
-        <td class="col-sno">${idx + 1}</td>
-        <td class="col-desc">
-          <div class="item-name">${escapeHtml(item.item_name || '')}</div>
-          ${specs ? `<div class="item-specs">${escapeHtml(specs)}</div>` : ''}
-        </td>
-        <td class="col-hsn">${escapeHtml(item.hsn_sac || '-')}</td>
-        <td class="col-qty">${escapeHtml(item.quantity ?? 1)}</td>
-        <td class="col-unit">${escapeHtml(item.unit || 'Nos')}</td>
-        <td class="col-rate">${Number(item.sale_rate || 0).toFixed(2)}</td>
-        <td class="col-tax">${itemTaxRate}%</td>
-        <td class="col-total">${Number(item.line_total || 0).toFixed(2)}</td>
-      </tr>
-    `;
-  }).join('');
-
-  const slabRowsHtml = taxSlabs.length > 1
-    ? taxSlabs.map(slab => `
-      <tr class="slab-row">
-        <td class="t-right">${escapeHtml(formatINR(slab.taxableValue, '₹'))}</td>
-        <td class="t-center">${slab.isInterstate ? slab.igstPercent.toFixed(2) : slab.cgstPercent.toFixed(2)}%</td>
-        <td class="t-right">${escapeHtml(formatINR(slab.isInterstate ? slab.igstAmount : slab.cgstAmount, '₹'))}</td>
-        <td class="t-center">${slab.isInterstate ? 'INTER' : `${slab.sgstPercent.toFixed(2)}%`}</td>
-        <td class="t-right">${slab.isInterstate ? 'STATE' : escapeHtml(formatINR(slab.sgstAmount, '₹'))}</td>
-        <td class="t-right">${escapeHtml(formatINR(slab.totalTaxAmount, '₹'))}</td>
-        <td class="t-right muted">—</td>
-        <td class="t-right muted">—</td>
-      </tr>
-    `).join('')
-    : '';
-
-  const cgstPctLabel = taxSlabs.length === 1
-    ? `${(financials.isInterstate ? taxSlabs[0].igstPercent : taxSlabs[0].cgstPercent).toFixed(2)}%`
-    : 'TOTAL';
-  const sgstPctLabel = taxSlabs.length === 1
-    ? (financials.isInterstate ? 'INTER' : `${taxSlabs[0].sgstPercent.toFixed(2)}%`)
-    : (financials.isInterstate ? 'STATE' : 'TOTAL');
-
+function getSharedLayoutCss({ isA5, fontCss, badgeWarn = false }) {
   const pageMinHeight = isA5 ? '197mm' : '276mm';
-
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8" />
-<title>Quotation ${escapeHtml(quoteNo)}</title>
-<style>
-${fontCss}
+  return `${fontCss}
 
 @page {
   size: ${isA5 ? 'A5 portrait' : 'A4 portrait'};
@@ -467,9 +360,9 @@ html, body {
   font-size: ${isA5 ? '7.5px' : '8.5px'};
   font-weight: 800;
   letter-spacing: 0.04em;
-  background: ${isCredit ? '#FEF3C7' : '#ECFCCB'};
-  color: ${isCredit ? '#92400E' : '#0B4A3A'};
-  border: 1px solid ${isCredit ? '#F59E0B' : '#84CC16'};
+  background: ${badgeWarn ? '#FEF3C7' : '#ECFCCB'};
+  color: ${badgeWarn ? '#92400E' : '#0B4A3A'};
+  border: 1px solid ${badgeWarn ? '#F59E0B' : '#84CC16'};
 }
 
 .header-lime-strip {
@@ -508,7 +401,7 @@ html, body {
   margin-top: 2px;
 }
 
-/* ITEMS TABLE */
+/* TABLE / LEDGER CONTAINER */
 .table-section {
   margin-top: ${isA5 ? '6px' : '9px'};
   flex: 1 0 auto;
@@ -520,133 +413,13 @@ html, body {
   background: #FFFFFF;
 }
 
-table.items-table {
-  width: 100%;
-  border-collapse: collapse;
-  table-layout: fixed;
-}
-
-table.items-table thead {
-  display: table-header-group;
-}
-
-table.items-table thead th {
-  background: #0B4A3A;
-  color: #FFFFFF;
-  font-size: ${isA5 ? '7.5px' : '8.8px'};
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-  padding: ${isA5 ? '5px 4px' : '7px 6px'};
-  border-right: 1px solid rgba(255, 255, 255, 0.16);
-}
-
-table.items-table thead th:last-child {
-  border-right: none;
-}
-
-table.items-table tbody tr {
-  break-inside: avoid;
-  page-break-inside: avoid;
-}
-
-table.items-table tbody tr.row-even {
-  background: #FFFFFF;
-}
-
-table.items-table tbody tr.row-odd {
-  background: #F8FAFC;
-}
-
-table.items-table tbody td {
-  padding: ${isA5 ? '5px 4px' : '6.5px 6px'};
-  border-bottom: 1px solid #E2E8F0;
-  border-right: 1px solid #E2E8F0;
-  vertical-align: top;
-  font-size: ${isA5 ? '8px' : '9.5px'};
-}
-
-table.items-table tbody td:last-child {
-  border-right: none;
-}
-
-.col-sno {
-  width: ${isA5 ? '22px' : '28px'};
-  text-align: center;
-  color: #64748B;
-}
-
-.col-desc {
-  text-align: left;
-  white-space: normal;
-  word-break: break-word;
-  overflow-wrap: anywhere;
-}
-
-.item-name {
-  font-weight: 700;
-  color: #0F172A;
-  font-size: ${isA5 ? '8.2px' : '9.8px'};
-  line-height: 1.3;
-  white-space: normal;
-  word-break: break-word;
-  overflow-wrap: anywhere;
-}
-
-.item-specs {
-  font-style: italic;
-  color: #64748B;
-  font-size: ${isA5 ? '7px' : '8.2px'};
-  margin-top: 1.5px;
-  line-height: 1.25;
-  white-space: normal;
-  word-break: break-word;
-}
-
-.col-hsn {
-  width: ${isA5 ? '48px' : '62px'};
-  text-align: center;
-  color: #475569;
-}
-
-.col-qty {
-  width: ${isA5 ? '30px' : '40px'};
-  text-align: center;
-  font-weight: 800;
-  color: #0F172A;
-}
-
-.col-unit {
-  width: ${isA5 ? '36px' : '48px'};
-  text-align: center;
-  color: #475569;
-}
-
-.col-rate {
-  width: ${isA5 ? '54px' : '72px'};
-  text-align: right;
-  color: #0F172A;
-}
-
-.col-tax {
-  width: ${isA5 ? '34px' : '46px'};
-  text-align: center;
-  font-weight: 700;
-  color: #0F172A;
-}
-
-.col-total {
-  width: ${isA5 ? '58px' : '78px'};
-  text-align: right;
-  font-weight: 700;
-  color: #0F172A;
-}
-
+.t-right { text-align: right; }
+.t-center { text-align: center; }
+.muted { color: #94A3B8; }
 .th-left { text-align: left; }
 .th-center { text-align: center; }
 .th-right { text-align: right; }
 
-/* BOTTOM SECTION (Totals + Footer anchored on last page) */
 .bottom-section {
   margin-top: ${isA5 ? '7px' : '10px'};
   break-inside: avoid;
@@ -654,7 +427,6 @@ table.items-table tbody td:last-child {
   flex-shrink: 0;
 }
 
-/* TOTALS BAR */
 .totals-card {
   border: 1px solid #CBD5E1;
   border-radius: 8px;
@@ -677,15 +449,13 @@ table.totals-table thead th {
   border-right: 1px solid rgba(255, 255, 255, 0.16);
 }
 
-table.totals-table thead th:last-child {
-  border-right: none;
-}
+table.totals-table thead th:last-child { border-right: none; }
 
 table.totals-table thead th.grand-head {
   background: #7DBA00;
   color: #0B4A3A;
   font-weight: 800;
-  width: ${isA5 ? '76px' : '104px'};
+  width: ${isA5 ? '76px' : '112px'};
 }
 
 table.totals-table tbody td {
@@ -697,9 +467,7 @@ table.totals-table tbody td {
   color: #0F172A;
 }
 
-table.totals-table tbody td:last-child {
-  border-right: none;
-}
+table.totals-table tbody td:last-child { border-right: none; }
 
 table.totals-table tbody tr.slab-row td {
   background: #F8FAFC;
@@ -714,10 +482,6 @@ table.totals-table tbody td.grand-cell {
   font-size: ${isA5 ? '9.5px' : '12px'};
   font-weight: 800;
 }
-
-.t-right { text-align: right; }
-.t-center { text-align: center; }
-.muted { color: #94A3B8; }
 
 .words-bar {
   background: #F8FAFC;
@@ -734,13 +498,8 @@ table.totals-table tbody td.grand-cell {
   color: #334155;
 }
 
-.words-text strong {
-  color: #0F172A;
-}
-
-.words-value {
-  font-style: italic;
-}
+.words-text strong { color: #0F172A; }
+.words-value { font-style: italic; }
 
 .gst-badge {
   background: #DCFCE7;
@@ -754,7 +513,13 @@ table.totals-table tbody td.grand-cell {
   flex-shrink: 0;
 }
 
-/* FOOTER CARD: BANK DETAILS + INDIAN BANK LOGO | PAYMENT QR + UPI APPS | TERMS & SIGNATORY */
+.gst-badge.warn {
+  background: #FEF3C7;
+  color: #92400E;
+  border-color: #FCD34D;
+}
+
+/* FOOTER CARD */
 .footer-card {
   margin-top: ${isA5 ? '6px' : '8px'};
   border: 1px solid #CBD5E1;
@@ -804,20 +569,9 @@ table.totals-table tbody td.grand-cell {
   line-height: 1.32;
 }
 
-.bank-k {
-  color: #475569;
-  font-weight: 600;
-}
-
-.bank-v {
-  color: #0F172A;
-  font-weight: 700;
-}
-
-.bank-v.ifsc {
-  color: #0B4A3A;
-  font-weight: 800;
-}
+.bank-k { color: #475569; font-weight: 600; }
+.bank-v { color: #0F172A; font-weight: 700; }
+.bank-v.ifsc { color: #0B4A3A; font-weight: 800; }
 
 .qr-pay-panel {
   padding: ${isA5 ? '6px 8px' : '8px 11px'};
@@ -897,9 +651,7 @@ table.totals-table tbody td.grand-cell {
   margin-top: 3px;
 }
 
-.terms-item + .terms-item {
-  margin-top: 1.5px;
-}
+.terms-item + .terms-item { margin-top: 1.5px; }
 
 .sign-box {
   padding: ${isA5 ? '6px 8px' : '7px 11px'};
@@ -909,9 +661,7 @@ table.totals-table tbody td.grand-cell {
   align-items: end;
 }
 
-.cust-accept-block {
-  text-align: left;
-}
+.cust-accept-block { text-align: left; }
 
 .sign-line {
   border-bottom: 1px dashed #94A3B8;
@@ -927,9 +677,7 @@ table.totals-table tbody td.grand-cell {
   margin-top: 2px;
 }
 
-.auth-block {
-  text-align: right;
-}
+.auth-block { text-align: right; }
 
 .for-company {
   font-size: ${isA5 ? '7.2px' : '8.5px'};
@@ -937,7 +685,6 @@ table.totals-table tbody td.grand-cell {
   color: #0B4A3A;
 }
 
-/* BOTTOM LINE */
 .bottom-meta-line {
   margin-top: ${isA5 ? '5px' : '7px'};
   padding-top: 5px;
@@ -946,13 +693,17 @@ table.totals-table tbody td.grand-cell {
   font-size: ${isA5 ? '7px' : '8.2px'};
   color: #64748B;
   line-height: 1.4;
+}`;
 }
-</style>
-</head>
-<body>
-  <div class="page-shell">
-    <!-- HEADER (Page 1 only: Quote No, Date, Valid Till, Terms appear ONCE) -->
-    <div class="header-wrap">
+
+function buildCorporateHeaderHtml({ settings = {}, logoDataUrl = '', pillTitle = 'QUOTATION', docNoLabel = 'Q. No.:', docNo = '', dateLabel = 'Date:', dateValue = '', extraMetaHtml = '', badgeText = '' }) {
+  const companyName = settings.company_name || 'UDHAYAM AGENCIES';
+  const companyDivision = settings.company_division || 'PAINT DIVISION';
+  const companyAddress = settings.company_address || '41/10, KMR Complex, Old Bus Stand Road, Perundurai, Erode - 638052';
+  const companyPhone = settings.company_phone || '+91 97156 22499';
+  const companyGstin = settings.company_gstin || '33AADFU6496M1ZJ';
+
+  return `<div class="header-wrap">
       <div class="header-main">
         <div class="header-left">
           ${logoDataUrl ? `<div class="logo-box"><img src="${logoDataUrl}" alt="Logo" /></div>` : ''}
@@ -964,87 +715,37 @@ table.totals-table tbody td.grand-cell {
           </div>
         </div>
         <div class="header-right">
-          <div class="quote-pill">QUOTATION</div>
-          <div class="meta-qno">Q. No.: ${escapeHtml(quoteNo)}</div>
-          <div class="meta-line">Date: ${escapeHtml(quoteDate)}</div>
-          <div class="meta-line">Valid Till: ${escapeHtml(validDate)}</div>
-          <div class="terms-badge">TERMS: ${escapeHtml(termsText)}</div>
+          <div class="quote-pill">${escapeHtml(pillTitle)}</div>
+          <div class="meta-qno">${escapeHtml(docNoLabel)} ${escapeHtml(docNo)}</div>
+          <div class="meta-line">${escapeHtml(dateLabel)} ${escapeHtml(dateValue)}</div>
+          ${extraMetaHtml}
+          ${badgeText ? `<div class="terms-badge">${escapeHtml(badgeText)}</div>` : ''}
         </div>
       </div>
       <div class="header-lime-strip"></div>
-    </div>
+    </div>`;
+}
 
-    <!-- CUSTOMER BLOCK (Full width, no duplicate Quote Meta) -->
-    <div class="customer-box">
-      <div class="customer-label">BILLED TO / CUSTOMER DETAILS:</div>
-      <div class="customer-name">${escapeHtml(custName)}</div>
-      ${(custPhone || custGstin) ? `
-      <div class="customer-meta">
-        ${custPhone ? `Phone: ${escapeHtml(custPhone)}` : ''}${custPhone && custGstin ? ' &nbsp;|&nbsp; ' : ''}${custGstin ? `GSTIN: ${escapeHtml(custGstin)}` : ''}
-      </div>` : ''}
-      ${custAddress ? `<div class="customer-meta">Address: ${escapeHtml(custAddress)}</div>` : ''}
-    </div>
+function buildBankAndQrFooterHtml({
+  isA5,
+  settings = {},
+  qrDataUrl = '',
+  upiId = 'paytmqr6vc6b5@ptys',
+  termsTitle = 'TERMS & CONDITIONS:',
+  termsLines = [],
+  custAcceptTitle = 'CUSTOMER ACCEPTANCE',
+  signatureLabel = 'Signature / Seal',
+  authLabel = 'Authorised Signatory'
+}) {
+  const companyName = settings.company_name || 'UDHAYAM AGENCIES';
+  const bankAccName = settings.bank_account_name || 'Udhayam Agencies';
+  const bankAccNo = settings.bank_account_no || '6659330152';
+  const bankName = settings.bank_name || 'Indian Bank';
+  let bankBranch = settings.bank_branch || 'Perundurai Branch';
+  if (!bankBranch.toLowerCase().includes('branch')) bankBranch = `${bankBranch} Branch`;
+  const bankIfsc = (settings.bank_ifsc || 'IDIB000P155').trim().replace(/^IFSC\s*(Code)?\s*[:\-]\s*/i, '');
 
-    <!-- ITEMS TABLE (Repeats thead automatically on Page 2+) -->
-    <div class="table-section">
-      <table class="items-table">
-        <thead>
-          <tr>
-            <th class="th-center" style="width:${isA5 ? '22px' : '28px'}">#</th>
-            <th class="th-left">ITEM DESCRIPTION &amp; SPECIFICATIONS</th>
-            <th class="th-center" style="width:${isA5 ? '48px' : '62px'}">HSN</th>
-            <th class="th-center" style="width:${isA5 ? '30px' : '40px'}">QTY</th>
-            <th class="th-center" style="width:${isA5 ? '36px' : '48px'}">UNIT</th>
-            <th class="th-right" style="width:${isA5 ? '54px' : '72px'}">RATE (₹)</th>
-            <th class="th-center" style="width:${isA5 ? '34px' : '46px'}">TAX %</th>
-            <th class="th-right" style="width:${isA5 ? '58px' : '78px'}">TOTAL (₹)</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${itemRowsHtml}
-        </tbody>
-      </table>
-    </div>
-
-    <!-- BOTTOM SECTION: TOTALS BAR + 4-BOX FOOTER + BOTTOM LINE -->
-    <div class="bottom-section">
-      <div class="totals-card">
-        <table class="totals-table">
-          <thead>
-            <tr>
-              <th class="th-right">TAXABLE VALUE</th>
-              <th class="th-center">${financials.isInterstate ? 'IGST %' : 'CGST %'}</th>
-              <th class="th-right">${financials.isInterstate ? 'IGST AMT' : 'CGST AMT'}</th>
-              <th class="th-center">${financials.isInterstate ? 'STATE' : 'SGST %'}</th>
-              <th class="th-right">${financials.isInterstate ? 'TYPE' : 'SGST AMT'}</th>
-              <th class="th-right">TOTAL TAX</th>
-              <th class="th-right">ROUND OFF</th>
-              <th class="th-right grand-head">NET GRAND TOTAL</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${slabRowsHtml}
-            <tr>
-              <td class="t-right">${escapeHtml(formatINR(financials.taxableValue, '₹'))}</td>
-              <td class="t-center">${escapeHtml(cgstPctLabel)}</td>
-              <td class="t-right">${escapeHtml(formatINR(financials.isInterstate ? financials.totalIgst : financials.totalCgst, '₹'))}</td>
-              <td class="t-center">${escapeHtml(sgstPctLabel)}</td>
-              <td class="t-right">${financials.isInterstate ? 'STATE' : escapeHtml(formatINR(financials.totalSgst, '₹'))}</td>
-              <td class="t-right">${escapeHtml(formatINR(financials.totalTaxAmount, '₹'))}</td>
-              <td class="t-right">${escapeHtml(formatINR(financials.roundedOff || 0, '₹'))}</td>
-              <td class="t-right grand-cell">${escapeHtml(formatINR(financials.grandTotal, '₹'))}</td>
-            </tr>
-          </tbody>
-        </table>
-        <div class="words-bar">
-          <div class="words-text">
-            <strong>Amount in Words:</strong> <span class="words-value">${escapeHtml(amountInWords)}</span>
-          </div>
-          <div class="gst-badge">${financials.isInterstate ? 'IGST Applicable' : 'GST Applicable'}</div>
-        </div>
-      </div>
-
-      <div class="footer-card">
+  return `<div class="footer-card">
         <div class="bank-qr-row">
           <div class="bank-panel">
             <div class="bank-head-row">
@@ -1084,7 +785,7 @@ table.totals-table tbody td.grand-cell {
 
         <div class="terms-sign-row">
           <div class="terms-panel">
-            <div class="box-title">TERMS &amp; CONDITIONS:</div>
+            <div class="box-title">${escapeHtml(termsTitle)}</div>
             <div class="terms-list">
               ${termsLines.map(line => `<div class="terms-item">${escapeHtml(line)}</div>`).join('')}
             </div>
@@ -1092,55 +793,38 @@ table.totals-table tbody td.grand-cell {
 
           <div class="sign-box">
             <div class="cust-accept-block">
-              <div class="box-title">CUSTOMER ACCEPTANCE</div>
+              <div class="box-title">${escapeHtml(custAcceptTitle)}</div>
               <div class="sign-line"></div>
-              <div class="sign-sub">Signature / Seal</div>
+              <div class="sign-sub">${escapeHtml(signatureLabel)}</div>
             </div>
             <div class="auth-block">
               <div class="for-company">For ${escapeHtml(companyName)}</div>
               <div class="sign-line"></div>
-              <div class="sign-sub">Authorised Signatory</div>
+              <div class="sign-sub">${escapeHtml(authLabel)}</div>
             </div>
           </div>
         </div>
-      </div>
-
-      <div class="bottom-meta-line">
-        <div>Computer-generated quotation valid without physical signature.</div>
-        <div>${escapeHtml(companyName)} &bull; ${escapeHtml(companyAddress)} &bull; Phone: ${escapeHtml(companyPhone)} &bull; GSTIN: ${escapeHtml(companyGstin)}</div>
-      </div>
-    </div>
-  </div>
-</body>
-</html>`;
+      </div>`;
 }
 
-async function generateQuotationPdf(quotation, settings = {}, res = null) {
-  const isTaxInclusive = quotation.is_tax_inclusive === undefined || quotation.is_tax_inclusive === null
-    ? true
-    : (quotation.is_tax_inclusive === 1 || quotation.is_tax_inclusive === true || quotation.is_tax_inclusive === '1' || quotation.is_tax_inclusive === 'true');
+function buildBottomMetaLineHtml(settings = {}, disclaimerText = 'Computer-generated document valid without physical signature.') {
+  const companyName = settings.company_name || 'UDHAYAM AGENCIES';
+  const companyAddress = settings.company_address || '41/10, KMR Complex, Old Bus Stand Road, Perundurai, Erode - 638052';
+  const companyPhone = settings.company_phone || '+91 97156 22499';
+  const companyGstin = settings.company_gstin || '33AADFU6496M1ZJ';
 
-  const financials = calculateQuotationFinancials({
-    items: quotation.items || [],
-    discount_percent: quotation.discount_percent,
-    discount_amount: quotation.discount_amount,
-    discount_mode: quotation.discount_mode || 'percent',
-    is_tax_inclusive: isTaxInclusive,
-    default_gst_rate: quotation.gst_rate || settings.default_gst_rate || 18,
-    delivery_charges: quotation.delivery_charges || 0,
-    company_state_code: settings.company_state_code || '33',
-    customer_gstin: quotation.customer_gstin || '',
-    customer_state_code: quotation.customer_state_code || ''
-  });
+  return `<div class="bottom-meta-line">
+        <div>${escapeHtml(disclaimerText)}</div>
+        <div>${escapeHtml(companyName)} &bull; ${escapeHtml(companyAddress)} &bull; Phone: ${escapeHtml(companyPhone)} &bull; GSTIN: ${escapeHtml(companyGstin)}</div>
+      </div>`;
+}
 
-  const upiId = quotation.upi_id || settings.upi_id || process.env.UPI_ID || 'paytmqr6vc6b5@ptys';
+async function resolveDocumentQrDataUrl({ doc = {}, settings = {}, amount = 0, docNo = '', upiId = 'paytmqr6vc6b5@ptys' }) {
   const payeeName = settings.bank_account_name || 'Udhayam Agencies';
-  const quoteNo = quotation.quotation_number || 'UDQ-2026-0001';
-
   let qrDataUrl = '';
   try {
     const officialQrSource = await resolveQuotationQrSource(
-      { ...quotation, grand_total: financials.grandTotal, upi_id: upiId },
+      { ...doc, grand_total: amount, upi_id: upiId },
       settings
     );
     if (officialQrSource && Buffer.isBuffer(officialQrSource) && officialQrSource.length > 0) {
@@ -1158,27 +842,14 @@ async function generateQuotationPdf(quotation, settings = {}, res = null) {
     qrDataUrl = await generateUpiQrDataUrl({
       upiId,
       payeeName,
-      grandTotal: financials.grandTotal,
-      quoteNo
+      grandTotal: amount,
+      quoteNo: docNo
     });
   }
+  return qrDataUrl;
+}
 
-  const t0 = Date.now();
-  const reqTag = `pdf-${t0.toString(36)}`;
-  const logoDataUrl = getLogoDataUrl(settings);
-  const fontCss = getEmbeddedNotoSansCss();
-  const html = buildQuotationHtml({
-    quotation,
-    settings,
-    financials,
-    logoDataUrl,
-    qrDataUrl,
-    upiId,
-    fontCss
-  });
-  const tHtml = Date.now();
-
-  const isA5 = quotation.paper_format === 'A5';
+async function renderHtmlToPdfBuffer(html, { isA5 = false, reqTag = 'pdf', tStart = Date.now(), tHtml = Date.now(), res = null } = {}) {
   if (!cachedLaunchOptionsPromise) {
     cachedLaunchOptionsPromise = resolveLaunchOptions().catch((err) => {
       cachedLaunchOptionsPromise = null;
@@ -1284,7 +955,7 @@ async function generateQuotationPdf(quotation, settings = {}, res = null) {
   });
 
   if (process.env.NODE_ENV !== 'test') {
-    console.log(`[PERF][${reqTag}] htmlMs=${tHtml - t0} browserAcquireMs=${browserAcquireMs} (reused=${browserReused}) pdfRenderMs=${pdfRenderMs} totalMs=${Date.now() - t0}`);
+    console.log(`[PERF][${reqTag}] htmlMs=${tHtml - tStart} browserAcquireMs=${browserAcquireMs} (reused=${browserReused}) pdfRenderMs=${pdfRenderMs} totalMs=${Date.now() - tStart}`);
   }
 
   if (res && typeof res.end === 'function') {
@@ -1297,8 +968,320 @@ async function generateQuotationPdf(quotation, settings = {}, res = null) {
   return pdfBuffer;
 }
 
+function buildQuotationHtml({ quotation, settings, financials, logoDataUrl, qrDataUrl, upiId = 'paytmqr6vc6b5@ptys', fontCss }) {
+  const isA5 = quotation.paper_format === 'A5';
+
+  const companyName = settings.company_name || 'UDHAYAM AGENCIES';
+  const companyDivision = settings.company_division || 'PAINT DIVISION';
+  const companyAddress = settings.company_address || '41/10, KMR Complex, Old Bus Stand Road, Perundurai, Erode - 638052';
+  const companyPhone = settings.company_phone || '+91 97156 22499';
+  const companyGstin = settings.company_gstin || '33AADFU6496M1ZJ';
+
+  const quoteNo = quotation.quotation_number || 'UDQ-2026-0001';
+  const defaultDays = Math.max(1, parseInt(settings.default_validity_days, 10) || 7);
+  const quoteDate = formatToDMY(quotation.quotation_date) || formatToDMY(new Date());
+  const validDate = formatToDMY(quotation.validity_date, quotation.quotation_date, defaultDays);
+  const effectiveValidDays = computeValidityDays(
+    quotation.quotation_date || new Date(),
+    quotation.validity_date || validDate,
+    quotation.validity_days || defaultDays
+  );
+  const termsText = (quotation.payment_terms || 'CASH').trim().toUpperCase();
+  const isCredit = /credit/i.test(termsText);
+
+  const custName = quotation.customer_name || 'Valued Customer';
+  const custPhone = quotation.customer_phone && String(quotation.customer_phone).trim() !== '-'
+    ? String(quotation.customer_phone).trim()
+    : '';
+  const custGstin = quotation.customer_gstin && String(quotation.customer_gstin).trim() !== '-'
+    ? String(quotation.customer_gstin).trim()
+    : '';
+  const custAddress = quotation.customer_address && String(quotation.customer_address).trim() !== '-'
+    ? String(quotation.customer_address).trim()
+    : '';
+
+  const bankAccName = settings.bank_account_name || 'Udhayam Agencies';
+  const bankAccNo = settings.bank_account_no || '6659330152';
+  const bankName = settings.bank_name || 'Indian Bank';
+  let bankBranch = settings.bank_branch || 'Perundurai Branch';
+  if (!bankBranch.toLowerCase().includes('branch')) bankBranch = `${bankBranch} Branch`;
+  const bankIfsc = (settings.bank_ifsc || 'IDIB000P155').trim().replace(/^IFSC\s*(Code)?\s*[:\-]\s*/i, '');
+
+  const rawNotes = (quotation.notes || '').trim();
+  const useCustomNotes =
+    rawNotes.length > 0 &&
+    !/auto-generated|test_msg|^Optech Quote\s*#|^Converted from Optech/i.test(rawNotes);
+  const syncedTermsSource = useCustomNotes
+    ? syncValidityTextInTerms(rawNotes, effectiveValidDays)
+    : buildDefaultTermsText(effectiveValidDays);
+  const termsLines = syncedTermsSource
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(Boolean)
+    .slice(0, 5);
+
+  const items = financials.items || [];
+  const taxSlabs = financials.taxSlabs || [];
+  const amountInWords = financials.amountInWords || numberToIndianWords(financials.grandTotal);
+
+  const itemRowsHtml = items.map((item, idx) => {
+    const itemTaxRate = item.tax_percent != null && !isNaN(parseFloat(item.tax_percent))
+      ? parseFloat(item.tax_percent)
+      : (parseFloat(quotation.gst_rate) || 18);
+    const specs = (item.details || '').trim();
+
+    return `
+      <tr class="${idx % 2 === 0 ? 'row-even' : 'row-odd'}">
+        <td class="col-sno">${idx + 1}</td>
+        <td class="col-desc">
+          <div class="item-name">${escapeHtml(item.item_name || '')}</div>
+          ${specs ? `<div class="item-specs">${escapeHtml(specs)}</div>` : ''}
+        </td>
+        <td class="col-hsn">${escapeHtml(item.hsn_sac || '-')}</td>
+        <td class="col-qty">${escapeHtml(item.quantity ?? 1)}</td>
+        <td class="col-unit">${escapeHtml(item.unit || 'Nos')}</td>
+        <td class="col-rate">${Number(item.sale_rate || 0).toFixed(2)}</td>
+        <td class="col-tax">${itemTaxRate}%</td>
+        <td class="col-total">${Number(item.line_total || 0).toFixed(2)}</td>
+      </tr>
+    `;
+  }).join('');
+
+  const slabRowsHtml = taxSlabs.length > 1
+    ? taxSlabs.map(slab => `
+      <tr class="slab-row">
+        <td class="t-right">${escapeHtml(formatINR(slab.taxableValue, '₹'))}</td>
+        <td class="t-center">${slab.isInterstate ? slab.igstPercent.toFixed(2) : slab.cgstPercent.toFixed(2)}%</td>
+        <td class="t-right">${escapeHtml(formatINR(slab.isInterstate ? slab.igstAmount : slab.cgstAmount, '₹'))}</td>
+        <td class="t-center">${slab.isInterstate ? 'INTER' : `${slab.sgstPercent.toFixed(2)}%`}</td>
+        <td class="t-right">${slab.isInterstate ? 'STATE' : escapeHtml(formatINR(slab.sgstAmount, '₹'))}</td>
+        <td class="t-right">${escapeHtml(formatINR(slab.totalTaxAmount, '₹'))}</td>
+        <td class="t-right muted">—</td>
+        <td class="t-right muted">—</td>
+      </tr>
+    `).join('')
+    : '';
+
+  const cgstPctLabel = taxSlabs.length === 1
+    ? `${(financials.isInterstate ? taxSlabs[0].igstPercent : taxSlabs[0].cgstPercent).toFixed(2)}%`
+    : 'TOTAL';
+  const sgstPctLabel = taxSlabs.length === 1
+    ? (financials.isInterstate ? 'INTER' : `${taxSlabs[0].sgstPercent.toFixed(2)}%`)
+    : (financials.isInterstate ? 'STATE' : 'TOTAL');
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Quotation ${escapeHtml(quoteNo)}</title>
+<style>
+${getSharedLayoutCss({ isA5, fontCss, badgeWarn: isCredit })}
+
+table.items-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+table.items-table thead { display: table-header-group; }
+
+table.items-table thead th {
+  background: #0B4A3A;
+  color: #FFFFFF;
+  font-size: ${isA5 ? '7.5px' : '8.8px'};
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: ${isA5 ? '5px 4px' : '7px 6px'};
+  border-right: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+table.items-table thead th:last-child { border-right: none; }
+table.items-table tbody tr { break-inside: avoid; page-break-inside: avoid; }
+table.items-table tbody tr.row-even { background: #FFFFFF; }
+table.items-table tbody tr.row-odd { background: #F8FAFC; }
+
+table.items-table tbody td {
+  padding: ${isA5 ? '5px 4px' : '6.5px 6px'};
+  border-bottom: 1px solid #E2E8F0;
+  border-right: 1px solid #E2E8F0;
+  vertical-align: top;
+  font-size: ${isA5 ? '8px' : '9.5px'};
+}
+
+table.items-table tbody td:last-child { border-right: none; }
+
+.col-sno { width: ${isA5 ? '22px' : '28px'}; text-align: center; color: #64748B; }
+.col-desc { text-align: left; white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
+.item-name { font-weight: 700; color: #0F172A; font-size: ${isA5 ? '8.2px' : '9.8px'}; line-height: 1.3; white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
+.item-specs { font-style: italic; color: #64748B; font-size: ${isA5 ? '7px' : '8.2px'}; margin-top: 1.5px; line-height: 1.25; white-space: normal; word-break: break-word; }
+.col-hsn { width: ${isA5 ? '48px' : '62px'}; text-align: center; color: #475569; }
+.col-qty { width: ${isA5 ? '30px' : '40px'}; text-align: center; font-weight: 800; color: #0F172A; }
+.col-unit { width: ${isA5 ? '36px' : '48px'}; text-align: center; color: #475569; }
+.col-rate { width: ${isA5 ? '54px' : '72px'}; text-align: right; color: #0F172A; }
+.col-tax { width: ${isA5 ? '34px' : '46px'}; text-align: center; font-weight: 700; color: #0F172A; }
+.col-total { width: ${isA5 ? '58px' : '78px'}; text-align: right; font-weight: 700; color: #0F172A; }
+</style>
+</head>
+<body>
+  <div class="page-shell">
+    <!-- HEADER (Page 1 only: Quote No, Date, Valid Till, Terms appear ONCE) -->
+    ${buildCorporateHeaderHtml({
+      settings,
+      logoDataUrl,
+      pillTitle: 'QUOTATION',
+      docNoLabel: 'Q. No.:',
+      docNo: quoteNo,
+      dateLabel: 'Date:',
+      dateValue: quoteDate,
+      extraMetaHtml: `<div class="meta-line">Valid Till: ${escapeHtml(validDate)}</div>`,
+      badgeText: `TERMS: ${termsText}`
+    })}
+
+    <!-- CUSTOMER BLOCK (Full width, no duplicate Quote Meta) -->
+    <div class="customer-box">
+      <div class="customer-label">BILLED TO / CUSTOMER DETAILS:</div>
+      <div class="customer-name">${escapeHtml(custName)}</div>
+      ${(custPhone || custGstin) ? `
+      <div class="customer-meta">
+        ${custPhone ? `Phone: ${escapeHtml(custPhone)}` : ''}${custPhone && custGstin ? ' &nbsp;|&nbsp; ' : ''}${custGstin ? `GSTIN: ${escapeHtml(custGstin)}` : ''}
+      </div>` : ''}
+      ${custAddress ? `<div class="customer-meta">Address: ${escapeHtml(custAddress)}</div>` : ''}
+    </div>
+
+    <!-- ITEMS TABLE (Repeats thead automatically on Page 2+) -->
+    <div class="table-section">
+      <table class="items-table">
+        <thead>
+          <tr>
+            <th class="th-center" style="width:${isA5 ? '22px' : '28px'}">#</th>
+            <th class="th-left">ITEM DESCRIPTION &amp; SPECIFICATIONS</th>
+            <th class="th-center" style="width:${isA5 ? '48px' : '62px'}">HSN</th>
+            <th class="th-center" style="width:${isA5 ? '30px' : '40px'}">QTY</th>
+            <th class="th-center" style="width:${isA5 ? '36px' : '48px'}">UNIT</th>
+            <th class="th-right" style="width:${isA5 ? '54px' : '72px'}">RATE (₹)</th>
+            <th class="th-center" style="width:${isA5 ? '34px' : '46px'}">TAX %</th>
+            <th class="th-right" style="width:${isA5 ? '58px' : '78px'}">TOTAL (₹)</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${itemRowsHtml}
+        </tbody>
+      </table>
+    </div>
+
+    <!-- BOTTOM SECTION: TOTALS BAR + 4-BOX FOOTER + BOTTOM LINE -->
+    <div class="bottom-section">
+      <div class="totals-card">
+        <table class="totals-table">
+          <thead>
+            <tr>
+              <th class="th-right">TAXABLE VALUE</th>
+              <th class="th-center">${financials.isInterstate ? 'IGST %' : 'CGST %'}</th>
+              <th class="th-right">${financials.isInterstate ? 'IGST AMT' : 'CGST AMT'}</th>
+              <th class="th-center">${financials.isInterstate ? 'STATE' : 'SGST %'}</th>
+              <th class="th-right">${financials.isInterstate ? 'TYPE' : 'SGST AMT'}</th>
+              <th class="th-right">TOTAL TAX</th>
+              <th class="th-right">ROUND OFF</th>
+              <th class="th-right grand-head">NET GRAND TOTAL</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${slabRowsHtml}
+            <tr>
+              <td class="t-right">${escapeHtml(formatINR(financials.taxableValue, '₹'))}</td>
+              <td class="t-center">${escapeHtml(cgstPctLabel)}</td>
+              <td class="t-right">${escapeHtml(formatINR(financials.isInterstate ? financials.totalIgst : financials.totalCgst, '₹'))}</td>
+              <td class="t-center">${escapeHtml(sgstPctLabel)}</td>
+              <td class="t-right">${financials.isInterstate ? 'STATE' : escapeHtml(formatINR(financials.totalSgst, '₹'))}</td>
+              <td class="t-right">${escapeHtml(formatINR(financials.totalTaxAmount, '₹'))}</td>
+              <td class="t-right">${escapeHtml(formatINR(financials.roundedOff || 0, '₹'))}</td>
+              <td class="t-right grand-cell">${escapeHtml(formatINR(financials.grandTotal, '₹'))}</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="words-bar">
+          <div class="words-text">
+            <strong>Amount in Words:</strong> <span class="words-value">${escapeHtml(amountInWords)}</span>
+          </div>
+          <div class="gst-badge">${financials.isInterstate ? 'IGST Applicable' : 'GST Applicable'}</div>
+        </div>
+      </div>
+
+      ${buildBankAndQrFooterHtml({
+        isA5,
+        settings,
+        qrDataUrl,
+        upiId,
+        termsTitle: 'TERMS & CONDITIONS:',
+        termsLines
+      })}
+
+      ${buildBottomMetaLineHtml(settings, 'Computer-generated quotation valid without physical signature.')}
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+async function generateQuotationPdf(quotation, settings = {}, res = null) {
+  const isTaxInclusive = quotation.is_tax_inclusive === undefined || quotation.is_tax_inclusive === null
+    ? true
+    : (quotation.is_tax_inclusive === 1 || quotation.is_tax_inclusive === true || quotation.is_tax_inclusive === '1' || quotation.is_tax_inclusive === 'true');
+
+  const financials = calculateQuotationFinancials({
+    items: quotation.items || [],
+    discount_percent: quotation.discount_percent,
+    discount_amount: quotation.discount_amount,
+    discount_mode: quotation.discount_mode || 'percent',
+    is_tax_inclusive: isTaxInclusive,
+    default_gst_rate: quotation.gst_rate || settings.default_gst_rate || 18,
+    delivery_charges: quotation.delivery_charges || 0,
+    company_state_code: settings.company_state_code || '33',
+    customer_gstin: quotation.customer_gstin || '',
+    customer_state_code: quotation.customer_state_code || ''
+  });
+
+  const upiId = quotation.upi_id || settings.upi_id || process.env.UPI_ID || 'paytmqr6vc6b5@ptys';
+  const quoteNo = quotation.quotation_number || 'UDQ-2026-0001';
+  const qrDataUrl = await resolveDocumentQrDataUrl({
+    doc: quotation,
+    settings,
+    amount: financials.grandTotal,
+    docNo: quoteNo,
+    upiId
+  });
+
+  const t0 = Date.now();
+  const reqTag = `pdf-${t0.toString(36)}`;
+  const logoDataUrl = getLogoDataUrl(settings);
+  const fontCss = getEmbeddedNotoSansCss();
+  const html = buildQuotationHtml({
+    quotation,
+    settings,
+    financials,
+    logoDataUrl,
+    qrDataUrl,
+    upiId,
+    fontCss
+  });
+  const tHtml = Date.now();
+  const isA5 = quotation.paper_format === 'A5';
+
+  return renderHtmlToPdfBuffer(html, { isA5, reqTag, tStart: t0, tHtml, res });
+}
+
 module.exports = {
   generateQuotationPdf,
   buildQuotationHtml,
-  generateUpiQrDataUrl
+  generateUpiQrDataUrl,
+  escapeHtml,
+  getEmbeddedNotoSansCss,
+  getLogoDataUrl,
+  resolveDocumentQrDataUrl,
+  renderHtmlToPdfBuffer,
+  getSharedLayoutCss,
+  buildCorporateHeaderHtml,
+  buildBankAndQrFooterHtml,
+  buildBottomMetaLineHtml
 };

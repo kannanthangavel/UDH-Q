@@ -132,11 +132,13 @@ router.post('/', (req, res) => {
       customer_name,
       customer_phone = '',
       customer_address = '',
+      customer_gstin = '',
       bill_no = '',
       payment_date = new Date().toISOString().split('T')[0],
       payment_mode = 'Cash',
       reference_no = '',
       receipt_number: customReceiptNo = '',
+      previous_amount = 0,
       amount_paid = 0,
       balance_amount = 0,
       notes = '',
@@ -168,10 +170,10 @@ router.post('/', (req, res) => {
     const insertStmt = db.prepare(`
       INSERT INTO customer_receipts (
         user_id, receipt_number, customer_name, customer_phone, customer_address,
-        bill_no, payment_date, payment_mode, reference_no,
-        amount_paid, balance_amount, notes, paper_format,
+        customer_gstin, bill_no, payment_date, payment_mode, reference_no,
+        previous_amount, amount_paid, balance_amount, notes, paper_format,
         created_by
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const result = insertStmt.run(
@@ -180,10 +182,12 @@ router.post('/', (req, res) => {
       customer_name.trim(),
       customer_phone.trim(),
       customer_address.trim(),
+      String(customer_gstin || '').trim(),
       bill_no.trim(),
       normalizedDate,
       payment_mode,
       reference_no.trim(),
+      Math.max(0, parseFloat(previous_amount) || 0),
       parsedPaid,
       parseFloat(balance_amount) || 0,
       notes.trim(),

@@ -537,6 +537,8 @@ function initDb() {
   addColumnIfMissing('pdf_conversions', 'version', 'INTEGER NOT NULL DEFAULT 1');
   addColumnIfMissing('pdf_conversions', 'notes', 'TEXT');
   addColumnIfMissing('customer_receipts', 'user_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
+  addColumnIfMissing('customer_receipts', 'customer_gstin', "TEXT DEFAULT ''");
+  addColumnIfMissing('customer_receipts', 'previous_amount', 'REAL DEFAULT 0');
   addColumnIfMissing('supplier_bills', 'user_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
 
   // Session Metadata & Revocation Columns
