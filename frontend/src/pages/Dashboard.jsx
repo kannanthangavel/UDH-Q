@@ -11,6 +11,7 @@ import QuotationPdfModal from '../components/QuotationPdfModal';
 import WhatsAppShareModal from '../components/WhatsAppShareModal';
 import SmartParserModal from '../components/SmartParserModal';
 import OptechPdfUploadModal from '../components/OptechPdfUploadModal';
+import OptechReceiptUploadModal from '../components/OptechReceiptUploadModal';
 
 export default function Dashboard({ setActivePage, onStartQuoteWithImport }) {
   const { moduleVersions } = useSync();
@@ -20,6 +21,7 @@ export default function Dashboard({ setActivePage, onStartQuoteWithImport }) {
   const [selectedQuoteForWa, setSelectedQuoteForWa] = useState(null);
   const [showParserModal, setShowParserModal] = useState(false);
   const [showOptechModal, setShowOptechModal] = useState(false);
+  const [showOptechReceiptModal, setShowOptechReceiptModal] = useState(false);
 
   useEffect(() => {
     loadDashboard();
@@ -97,7 +99,14 @@ export default function Dashboard({ setActivePage, onStartQuoteWithImport }) {
               className="flex items-center space-x-2 px-4 py-3 rounded-xl bg-white/20 hover:bg-white/30 backdrop-blur-sm border border-white/30 text-white font-black text-sm shadow transition-all transform active:scale-95 cursor-pointer"
             >
               <FileText className="w-5 h-5 text-[#7DBA00]" />
-              <span>📄 Import Optech PDF</span>
+              <span>📄 Import Quote PDF</span>
+            </button>
+            <button
+              onClick={() => setShowOptechReceiptModal(true)}
+              className="flex items-center space-x-2 px-4 py-3 rounded-xl bg-white/20 hover:bg-white/30 backdrop-blur-sm border border-white/30 text-white font-black text-sm shadow transition-all transform active:scale-95 cursor-pointer"
+            >
+              <Receipt className="w-5 h-5 text-[#7DBA00]" />
+              <span>🧾 Import Receipt PDF</span>
             </button>
             <button
               onClick={() => setShowParserModal(true)}
@@ -191,18 +200,29 @@ export default function Dashboard({ setActivePage, onStartQuoteWithImport }) {
                 </span>
               </div>
               <p className="text-[11px] text-slate-600 mt-1 line-clamp-2">
-                Issue corporate payment vouchers for cash, UPI, or cheque with instant WhatsApp receipt sharing.
+                Convert Optech receipt PDFs or issue corporate payment vouchers for cash, UPI, and cheque.
               </p>
             </div>
           </div>
 
-          <button
-            onClick={() => setActivePage('receipts')}
-            className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white font-bold text-xs shadow-sm transition-all transform active:scale-95 cursor-pointer mt-1"
-          >
-            <span>Record Receipt</span>
-            <ArrowRight className="w-3.5 h-3.5 text-sky-400" />
-          </button>
+          <div className="flex items-center gap-2 mt-1">
+            <button
+              type="button"
+              onClick={() => setShowOptechReceiptModal(true)}
+              className="flex-1 flex items-center justify-between px-3 py-2 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white font-bold text-xs shadow-sm transition-all transform active:scale-95 cursor-pointer"
+            >
+              <span>Import Receipt PDF</span>
+              <ArrowRight className="w-3.5 h-3.5 text-sky-400" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setActivePage('receipts')}
+              className="px-3 py-2 rounded-xl border border-blue-300 bg-white hover:bg-blue-50 text-slate-800 font-bold text-xs transition-all cursor-pointer"
+              title="Open Customer Receipts ledger"
+            >
+              Receipts
+            </button>
+          </div>
         </div>
 
         {/* Supplier Due Alerts Card */}
@@ -461,6 +481,15 @@ export default function Dashboard({ setActivePage, onStartQuoteWithImport }) {
               setSelectedQuoteForPdf(newQuote);
             }
           }}
+        />
+      )}
+
+      {/* Optech Receipt PDF Auto-Converter Modal */}
+      {showOptechReceiptModal && (
+        <OptechReceiptUploadModal
+          isOpen={showOptechReceiptModal}
+          onClose={() => setShowOptechReceiptModal(false)}
+          onReceiptCreated={() => loadDashboard()}
         />
       )}
 

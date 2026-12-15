@@ -1,12 +1,84 @@
 const express = require('express');
 const router = express.Router();
+const multer = require('multer');
+const path = require('path');
 const { db, getNextReceiptNumber, logAudit } = require('../db/database');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { generateReceiptPdf } = require('../services/receiptPdfService');
+const { processOptechReceiptPdf } = require('../services/optechReceiptParser');
+const { storeUploadedFile } = require('../services/cloudFileService');
 const { getReceiptPdfFilename } = require('../utils/filenameHelper');
+const { toYMDString, getTodayYMD } = require('../utils/dateHelper');
 const { publishSyncEvent } = require('../services/syncService');
 
 router.use(requireAuth);
+
+const receiptPdfUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 25 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (ext === '.pdf' || file.mimetype === 'application/pdf') {
+      cb(null, true);
+    } else {
+      cb(new Error('Only PDF receipt documents are supported.'));
+    }
+  }
+});
+
+// POST /api/receipts/upload-optech-pdf - Parse Optech software receipt PDF and persist source file
+router.post('/upload-optech-pdf', (req, res, next) => {
+  receiptPdfUpload.any()(req, res, (err) => {
+    if (err) {
+      return res.status(400).json({ error: err.message });
+    }
+    if (req.files && req.files.length > 0) {
+      req.file = req.files[0];
+    }
+    next();
+  });
+}, async (req, res) => {
+  try {
+    if (!req.file || !req.file.buffer) {
+      return res.status(400).json({ error: 'Please upload an Optech Receipt PDF file.' });
+    }
+
+    const storedSource = await storeUploadedFile({
+      userId: req.user.id,
+      category: 'optech_receipt_pdf',
+      buffer: req.file.buffer,
+      originalFilename: req.file.originalname,
+      mimeType: req.file.mimetype || 'application/pdf',
+      version: 1
+    });
+
+    const parsed = await processOptechReceiptPdf(req.file.buffer, {
+      userId: req.user.id,
+      filename: req.file.originalname
+    });
+
+    logAudit(
+      req.user.id,
+      req.user.email,
+      req.user.role,
+      'PARSE_OPTECH_RECEIPT_PDF',
+      'RECEIPT',
+      null,
+      `Parsed Optech Receipt PDF "${req.file.originalname}" for ${parsed.receipt?.customer_name || 'Customer'}`
+    );
+
+    res.json({
+      success: true,
+      filename: req.file.originalname,
+      source_file_id: storedSource?.id || null,
+      source_file_url: storedSource?.id ? `/api/files/${storedSource.id}/download` : null,
+      ...parsed
+    });
+  } catch (error) {
+    console.error('[Optech Receipt PDF Upload Error]:', error);
+    res.status(500).json({ error: error.message || 'Failed to process Optech Receipt PDF.' });
+  }
+});
 
 // GET /api/receipts - List receipts with pagination and search (user-scoped)
 router.get('/', (req, res) => {
@@ -64,6 +136,7 @@ router.post('/', (req, res) => {
       payment_date = new Date().toISOString().split('T')[0],
       payment_mode = 'Cash',
       reference_no = '',
+      receipt_number: customReceiptNo = '',
       amount_paid = 0,
       balance_amount = 0,
       notes = '',
@@ -79,7 +152,18 @@ router.post('/', (req, res) => {
       return res.status(400).json({ error: 'Amount paid must be greater than zero' });
     }
 
-    const receipt_number = getNextReceiptNumber();
+    const normalizedDate = toYMDString(payment_date) || getTodayYMD();
+    const cleanedCustomNo = String(customReceiptNo || '').trim();
+    let receipt_number = '';
+    if (cleanedCustomNo) {
+      const existing = db.prepare('SELECT id FROM customer_receipts WHERE receipt_number = ?').get(cleanedCustomNo);
+      if (!existing) {
+        receipt_number = cleanedCustomNo;
+      }
+    }
+    if (!receipt_number) {
+      receipt_number = getNextReceiptNumber();
+    }
 
     const insertStmt = db.prepare(`
       INSERT INTO customer_receipts (
@@ -97,13 +181,13 @@ router.post('/', (req, res) => {
       customer_phone.trim(),
       customer_address.trim(),
       bill_no.trim(),
-      payment_date,
+      normalizedDate,
       payment_mode,
       reference_no.trim(),
       parsedPaid,
       parseFloat(balance_amount) || 0,
       notes.trim(),
-      paper_format,
+      String(paper_format || 'A4').toUpperCase() === 'A5' ? 'A5' : 'A4',
       req.user.id
     );
 
@@ -139,12 +223,15 @@ router.get('/:id/pdf', async (req, res) => {
     const userRows = db.prepare('SELECT key, value FROM user_settings WHERE user_id = ?').all(req.user.id);
     userRows.forEach(r => settings[r.key] = r.value);
 
-    const format = req.query.format || receipt.paper_format || 'A4';
+    const format = String(req.query.format || receipt.paper_format || 'A4').toUpperCase() === 'A5' ? 'A5' : 'A4';
     receipt.paper_format = format;
 
     const filename = getReceiptPdfFilename(receipt.customer_name, receipt.receipt_number);
+    const disposition = req.query.download === 'true' ? 'attachment' : 'inline';
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+    res.setHeader('Content-Disposition', `${disposition}; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
 
     await generateReceiptPdf(receipt, settings, res);
   } catch (err) {

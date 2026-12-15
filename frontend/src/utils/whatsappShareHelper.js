@@ -90,6 +90,42 @@ UDHAYAM AGENCIES`
   );
 }
 
+export function buildOfficialReceiptWhatsAppMessage(receipt) {
+  const rec = receipt || {};
+  const formattedPaid = Number(rec.amount_paid || 0).toLocaleString('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+  const formattedBal = Number(rec.balance_amount || 0).toLocaleString('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+  const dateFormatted = formatToDMY(rec.payment_date) || formatToDMY(new Date());
+  const pdfUrl = getQuickDownloadUrl('receipt', rec.id || rec.receipt_number);
+
+  return (
+`Hello ${rec.customer_name || 'Customer'},
+
+Thank you for your payment! Please find your official payment receipt from UDHAYAM AGENCIES below:
+
+🧾 *Receipt No:* ${rec.receipt_number || ''}
+📅 *Date:* ${dateFormatted}
+📄 *Bill / Ref No:* ${rec.bill_no || 'Direct'}
+💳 *Payment Mode:* ${rec.payment_mode || 'Cash'}
+💰 *Amount Received:* ₹${formattedPaid}
+⚖️ *Remaining Balance:* ₹${formattedBal}
+
+📥 *Download Receipt PDF:*
+${pdfUrl}
+
+Thank you for your business with UDHAYAM AGENCIES!
+
+📞 +91 97156 22499
+📞 +91 88700 22499
+UDHAYAM AGENCIES - Perundurai`
+  );
+}
+
 export function buildWhatsAppWebChatUrl(phone10Digits, messageText) {
   const cleanDigits = normalizeIndianPhone(phone10Digits);
   const recipient = `91${cleanDigits}`;

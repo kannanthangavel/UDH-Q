@@ -10,7 +10,8 @@ const {
   parseStatusUpdates
 } = require('../integrations/whatsapp/whatsapp.webhook');
 const { generateQuotationPdf } = require('../services/pdfService');
-const { getQuotationPdfFilename } = require('../utils/filenameHelper');
+const { generateReceiptPdf } = require('../services/receiptPdfService');
+const { getQuotationPdfFilename, getReceiptPdfFilename } = require('../utils/filenameHelper');
 const { getCachedPdf, setCachedPdf } = require('../services/pdfCacheService');
 const { updateIntegrationConfig, getProviderCredentials, recordApiLog } = require('../services/apiRegistryService');
 const { redactSecret } = require('../utils/cryptoSecrets');
@@ -183,7 +184,7 @@ router.post('/webhook', (req, res) => {
 
 // POST /api/whatsapp/send-pdf - Upload generated PDF to Meta Media API & send document (with template fallback)
 router.post('/send-pdf', requireAuth, async (req, res) => {
-  const { quotationId, conversionId, to, customerName = '', caption = '', useTemplateFallback = true } = req.body || {};
+  const { quotationId, conversionId, receiptId, to, customerName = '', caption = '', useTemplateFallback = true } = req.body || {};
   const userId = req.user.id;
 
   const phoneCheck = normalizeWhatsAppPhone(to);
@@ -191,23 +192,25 @@ router.post('/send-pdf', requireAuth, async (req, res) => {
     return res.status(400).json({ error: phoneCheck.error });
   }
 
-  if (!quotationId && !conversionId) {
-    return res.status(400).json({ error: 'Either quotationId or conversionId is required.' });
+  if (!quotationId && !conversionId && !receiptId) {
+    return res.status(400).json({ error: 'Either quotationId, conversionId, or receiptId is required.' });
   }
 
   // Duplicate dispatch prevention (same target phone + doc within 25s)
-  const dup = db.prepare(`
-    SELECT id, wamid, status FROM whatsapp_delivery_logs
-    WHERE user_id = ?
-      AND recipient_phone = ?
-      AND (
-        (? IS NOT NULL AND quotation_id = ?) OR
-        (? IS NOT NULL AND conversion_id = ?)
-      )
-      AND status IN ('sent', 'delivered', 'read')
-      AND datetime(created_at) >= datetime('now', '-25 seconds')
-    ORDER BY id DESC LIMIT 1
-  `).get(userId, phoneCheck.phone, quotationId || null, quotationId || null, conversionId || null, conversionId || null);
+  const dup = (quotationId || conversionId)
+    ? db.prepare(`
+      SELECT id, wamid, status FROM whatsapp_delivery_logs
+      WHERE user_id = ?
+        AND recipient_phone = ?
+        AND (
+          (? IS NOT NULL AND quotation_id = ?) OR
+          (? IS NOT NULL AND conversion_id = ?)
+        )
+        AND status IN ('sent', 'delivered', 'read')
+        AND datetime(created_at) >= datetime('now', '-25 seconds')
+      ORDER BY id DESC LIMIT 1
+    `).get(userId, phoneCheck.phone, quotationId || null, quotationId || null, conversionId || null, conversionId || null)
+    : null;
 
   if (dup) {
     return res.status(409).json({
@@ -217,12 +220,13 @@ router.post('/send-pdf', requireAuth, async (req, res) => {
   }
 
   let quotationData = null;
+  let receiptData = null;
   if (quotationId) {
     const quote = db.prepare('SELECT * FROM quotations WHERE id = ? AND user_id = ?').get(quotationId, userId);
     if (!quote) return res.status(404).json({ error: 'Quotation not found' });
     const items = db.prepare('SELECT * FROM quotation_items WHERE quotation_id = ? ORDER BY id ASC').all(quote.id);
     quotationData = { ...quote, items };
-  } else {
+  } else if (conversionId) {
     const conv = db.prepare('SELECT * FROM pdf_conversions WHERE id = ? AND user_id = ?').get(conversionId, userId);
     if (!conv) return res.status(404).json({ error: 'Conversion record not found' });
     quotationData = {
@@ -241,23 +245,41 @@ router.post('/send-pdf', requireAuth, async (req, res) => {
       paper_format: conv.paper_format || 'A4',
       items: JSON.parse(conv.items_json || '[]')
     };
+  } else {
+    receiptData = db.prepare('SELECT * FROM customer_receipts WHERE id = ? AND user_id = ?').get(receiptId, userId);
+    if (!receiptData) return res.status(404).json({ error: 'Receipt not found' });
   }
 
   const settingsRows = db.prepare('SELECT key, value FROM settings').all();
   const settings = {};
   settingsRows.forEach((r) => { settings[r.key] = r.value; });
+  const userRows = db.prepare('SELECT key, value FROM user_settings WHERE user_id = ?').all(userId);
+  userRows.forEach((r) => { settings[r.key] = r.value; });
 
   try {
-    const cacheKey = quotationId
-      ? `quote:${quotationId}:${quotationData.updated_at || ''}:${quotationData.paper_format || 'A4'}`
-      : `conv:${conversionId}:${quotationData.updated_at || ''}:${quotationData.paper_format || 'A4'}`;
-    let pdfBuffer = getCachedPdf(cacheKey);
-    if (!pdfBuffer) {
-      pdfBuffer = await generateQuotationPdf(quotationData, settings, null);
-      setCachedPdf(cacheKey, pdfBuffer);
+    let pdfBuffer;
+    let filename;
+    let defaultCaption;
+    let docSummary;
+
+    if (receiptData) {
+      pdfBuffer = await generateReceiptPdf(receiptData, settings, null);
+      filename = getReceiptPdfFilename(receiptData.customer_name || customerName, receiptData.receipt_number);
+      defaultCaption = caption || `Udhayam Agencies Payment Receipt ${receiptData.receipt_number} (Paid: ₹${Number(receiptData.amount_paid || 0).toFixed(2)})`;
+      docSummary = { filename, receipt_number: receiptData.receipt_number, receipt_id: receiptData.id };
+    } else {
+      const cacheKey = quotationId
+        ? `quote:${quotationId}:${quotationData.updated_at || ''}:${quotationData.paper_format || 'A4'}`
+        : `conv:${conversionId}:${quotationData.updated_at || ''}:${quotationData.paper_format || 'A4'}`;
+      pdfBuffer = getCachedPdf(cacheKey);
+      if (!pdfBuffer) {
+        pdfBuffer = await generateQuotationPdf(quotationData, settings, null);
+        setCachedPdf(cacheKey, pdfBuffer);
+      }
+      filename = getQuotationPdfFilename(quotationData.customer_name || customerName, quotationData.quotation_number);
+      defaultCaption = caption || `Udhayam Agencies Quotation ${quotationData.quotation_number} (Total: ₹${Number(quotationData.grand_total || 0).toFixed(2)})`;
+      docSummary = { filename, quotation_number: quotationData.quotation_number };
     }
-    const filename = getQuotationPdfFilename(quotationData.customer_name || customerName, quotationData.quotation_number);
-    const defaultCaption = caption || `Udhayam Agencies Quotation ${quotationData.quotation_number} (Total: ₹${Number(quotationData.grand_total || 0).toFixed(2)})`;
 
     let { mediaId } = await waClient.uploadMediaPdf(pdfBuffer, filename, userId);
     let sendResult = null;
@@ -305,11 +327,11 @@ router.post('/send-pdf', requireAuth, async (req, res) => {
       quotationId || null,
       conversionId || null,
       phoneCheck.phone,
-      customerName || quotationData.customer_name || '',
+      customerName || receiptData?.customer_name || quotationData?.customer_name || '',
       messageType,
       wamid,
       mediaId,
-      JSON.stringify({ filename, quotation_number: quotationData.quotation_number })
+      JSON.stringify(docSummary)
     );
 
     if (quotationId) {
@@ -319,7 +341,9 @@ router.post('/send-pdf', requireAuth, async (req, res) => {
       db.prepare("UPDATE pdf_conversions SET whatsapp_sent = whatsapp_sent + 1, action_taken = 'share', updated_at = datetime('now') WHERE id = ? AND user_id = ?").run(conversionId, userId);
     }
 
-    logAudit(userId, req.user.email, req.user.role, 'WHATSAPP_SEND_PDF', quotationId ? 'QUOTATION' : 'PDF_CONVERSION', quotationId || conversionId, `Sent ${filename} via Meta Cloud API to ${phoneCheck.phone} (wamid: ${wamid || 'n/a'})`);
+    const auditEntity = receiptData ? 'RECEIPT' : (quotationId ? 'QUOTATION' : 'PDF_CONVERSION');
+    const auditId = receiptId || quotationId || conversionId;
+    logAudit(userId, req.user.email, req.user.role, 'WHATSAPP_SEND_PDF', auditEntity, auditId, `Sent ${filename} via Meta Cloud API to ${phoneCheck.phone} (wamid: ${wamid || 'n/a'})`);
 
     res.json({
       success: true,
@@ -329,7 +353,7 @@ router.post('/send-pdf', requireAuth, async (req, res) => {
       messageType,
       status: 'sent',
       recipient: phoneCheck.phone,
-      message: `Quotation PDF dispatched to +${phoneCheck.phone} via WhatsApp Cloud API`
+      message: `${receiptData ? 'Receipt' : 'Quotation'} PDF dispatched to +${phoneCheck.phone} via WhatsApp Cloud API`
     });
   } catch (err) {
     db.prepare(`

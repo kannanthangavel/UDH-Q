@@ -2,11 +2,17 @@ import React, { useState, useEffect } from 'react';
 import { 
   Receipt, PlusCircle, Search, Printer, MessageCircle, 
   Trash2, Eye, Calendar, ArrowUpRight, DollarSign,
-  CheckCircle2, Clock, FileText, User, Phone, Check, RefreshCw, X
+  CheckCircle2, Clock, FileText, User, Phone, Check, RefreshCw, X, Upload
 } from 'lucide-react';
 import { api, getQuickDownloadUrl } from '../api/client';
 import ThemedConfirmDialog from '../components/ThemedConfirmDialog';
+import OptechReceiptUploadModal from '../components/OptechReceiptUploadModal';
 import { toYMDString } from '../utils/dateHelper';
+import {
+  normalizeIndianPhone,
+  buildOfficialReceiptWhatsAppMessage,
+  openWhatsAppWebChat
+} from '../utils/whatsappShareHelper';
 
 export default function Receipts() {
   const [receipts, setReceipts] = useState([]);
@@ -18,6 +24,7 @@ export default function Receipts() {
 
   // New Receipt Modal State
   const [showModal, setShowModal] = useState(false);
+  const [showImportModal, setShowImportModal] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [customers, setCustomers] = useState([]);
 
@@ -164,36 +171,17 @@ export default function Receipts() {
   }
 
   function handleShareWhatsApp(r) {
-    const formattedPaid = Number(r.amount_paid || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 });
-    const formattedBal = Number(r.balance_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 });
-    const pdfUrl = getQuickDownloadUrl('receipt', r.id || r.receipt_number);
-
-    const msg = `Hello ${r.customer_name},
-
-Thank you for your payment! Please find your official payment receipt from UDHAYAM AGENCIES below:
-
-🧾 *Receipt No:* ${r.receipt_number}
-📅 *Date:* ${r.payment_date}
-📄 *Bill / Ref No:* ${r.bill_no || 'Direct'}
-💳 *Payment Mode:* ${r.payment_mode}
-💰 *Amount Received:* ₹${formattedPaid}
-⚖️ *Remaining Balance:* ₹${formattedBal}
-
-📥 *Download Receipt PDF:*
-${pdfUrl}
-
-Thank you for your business and partnership with Udhayam Agencies!
-
-📞 +91 97156 22499
-📞 +91 88700 22499
-UDHAYAM AGENCIES - Perundurai`;
-
-    const cleanPhone = (r.customer_phone || '').replace(/\D/g, '');
-    const waUrl = cleanPhone 
-      ? `https://api.whatsapp.com/send?phone=91${cleanPhone.slice(-10)}&text=${encodeURIComponent(msg)}`
-      : `https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`;
-
-    window.open(waUrl, '_blank', 'noopener,noreferrer');
+    const cleanPhone = normalizeIndianPhone(r.customer_phone);
+    if (cleanPhone.length !== 10) {
+      showToast('Please add a valid 10-digit Customer Phone number to open WhatsApp Web chat.', true);
+      return;
+    }
+    const msg = buildOfficialReceiptWhatsAppMessage(r);
+    const result = openWhatsAppWebChat({
+      phone10Digits: cleanPhone,
+      messageText: msg
+    });
+    showToast(result.notice);
   }
 
   return (
@@ -218,7 +206,15 @@ UDHAYAM AGENCIES - Perundurai`;
             </div>
           </div>
 
-          <div className="flex items-center space-x-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowImportModal(true)}
+              className="flex items-center space-x-2 px-4 py-2.5 rounded-xl border border-[#00545C] bg-white hover:bg-emerald-50 text-[#00545C] font-bold text-xs shadow-xs transition-all active:scale-95 cursor-pointer"
+            >
+              <Upload className="w-4 h-4 text-[#00545C]" />
+              <span>Import Optech Receipt PDF</span>
+            </button>
             <button
               type="button"
               onClick={() => { resetForm(); setShowModal(true); }}
@@ -659,6 +655,15 @@ UDHAYAM AGENCIES - Perundurai`;
             </div>
           </div>
         </div>
+      )}
+
+      {/* Optech Receipt PDF Importer Modal */}
+      {showImportModal && (
+        <OptechReceiptUploadModal
+          isOpen={showImportModal}
+          onClose={() => setShowImportModal(false)}
+          onReceiptCreated={() => loadReceipts()}
+        />
       )}
 
       {/* Confirmation Dialog */}
