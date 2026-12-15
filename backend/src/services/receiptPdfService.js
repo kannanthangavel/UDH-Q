@@ -143,37 +143,36 @@ table.settle-table tbody td {
 
 table.settle-table tbody td:last-child { border-right: none; }
 
-.remarks-row {
+.bill-remarks-card {
+  margin-top: ${isA5 ? '8px' : '10px'};
+}
+
+table.bill-remarks-table tbody tr + tr td {
   border-top: 1px solid #CBD5E1;
+}
+
+table.bill-remarks-table tbody td.ref-key-cell {
+  width: 23%;
   background: #F8FAFC;
-  padding: ${isA5 ? '7px 9px' : '9px 12px'};
-}
-
-.remarks-label {
-  font-size: ${isA5 ? '7.2px' : '8.5px'};
-  font-weight: 800;
   color: #0B4A3A;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  margin-bottom: 3px;
+  font-weight: 800;
+  font-size: ${isA5 ? '8px' : '9.2px'};
+  white-space: nowrap;
 }
 
-.remarks-body {
-  font-size: ${isA5 ? '8.2px' : '9.6px'};
+table.bill-remarks-table tbody td.ref-val-cell {
+  width: 77%;
   color: #0F172A;
+  font-weight: 600;
+  font-size: ${isA5 ? '8.2px' : '9.5px'};
   line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-word;
   overflow-wrap: anywhere;
 }
 
-.remarks-sub {
-  margin-top: 3px;
-  font-size: ${isA5 ? '7.8px' : '9.2px'};
+table.bill-remarks-table tbody td.ref-note-cell {
   color: #334155;
-  font-weight: 600;
-  white-space: pre-wrap;
-  word-break: break-word;
 }
 
 .spacer-grow { flex: 1 0 auto; }
@@ -220,12 +219,26 @@ table.settle-table tbody td:last-child { border-right: none; }
           </tr>
         </tbody>
       </table>
+    </div>
 
-      <div class="remarks-row">
-        <div class="remarks-label">BILL REFERENCES &amp; REMARKS:</div>
-        ${receipt.bill_no && String(receipt.bill_no).trim() ? `<div class="remarks-body"><strong>Bill / Invoice No(s):</strong> <span>${escapeHtml(String(receipt.bill_no).trim())}</span></div>` : ''}
-        <div class="${receipt.bill_no && String(receipt.bill_no).trim() ? 'remarks-sub' : 'remarks-body'}"><strong>Remarks:</strong> <span>${escapeHtml(noteText)}</span></div>
-      </div>
+    <div class="receipt-details-card bill-remarks-card">
+      <table class="settle-table bill-remarks-table">
+        <thead>
+          <tr>
+            <th colspan="2">BILL REFERENCES &amp; REMARKS</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="ref-key-cell">Bill / Invoice No(s)</td>
+            <td class="ref-val-cell">${escapeHtml(billNo)}</td>
+          </tr>
+          <tr>
+            <td class="ref-key-cell">Remarks</td>
+            <td class="ref-val-cell ref-note-cell">${escapeHtml(noteText)}</td>
+          </tr>
+        </tbody>
+      </table>
     </div>
 
     <div class="receipt-hero-grid">
