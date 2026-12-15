@@ -4,16 +4,16 @@ const {
   escapeHtml,
   getEmbeddedNotoSansCss,
   getLogoDataUrl,
-  resolveDocumentQrDataUrl,
   renderHtmlToPdfBuffer,
   getSharedLayoutCss,
   buildCorporateHeaderHtml,
-  buildBankAndQrFooterHtml,
+  buildTermsAndSignFooterHtml,
   buildBottomMetaLineHtml
 } = require('./quotationHtmlPdfService');
 
-function buildReceiptHtml({ receipt, settings = {}, logoDataUrl = '', qrDataUrl = '', upiId = 'paytmqr6vc6b5@ptys', fontCss = '' }) {
+function buildReceiptHtml({ receipt, settings = {}, logoDataUrl = '', fontCss = '' }) {
   const isA5 = String(receipt.paper_format || 'A4').toUpperCase() === 'A5';
+  const companyName = settings.company_name || 'UDHAYAM AGENCIES';
   const recNo = receipt.receipt_number || 'UDR-2026-000001';
   const recDate = formatToDMY(receipt.payment_date) || formatToDMY(new Date());
   const payMode = String(receipt.payment_mode || 'Cash').trim();
@@ -237,17 +237,16 @@ table.settle-table tbody td:last-child { border-right: none; }
         </div>
       </div>
 
-      ${buildBankAndQrFooterHtml({
-        isA5,
-        settings,
-        qrDataUrl,
-        upiId,
-        termsTitle: 'RECEIPT ACKNOWLEDGEMENT & TERMS:',
-        termsLines: receiptTerms,
-        custAcceptTitle: 'RECEIVED RECEIPT',
-        signatureLabel: 'Customer Signature',
-        authLabel: 'Authorised Signatory'
-      })}
+      <div class="footer-card">
+        ${buildTermsAndSignFooterHtml({
+          companyName,
+          termsTitle: 'RECEIPT ACKNOWLEDGEMENT & TERMS:',
+          termsLines: receiptTerms,
+          custAcceptTitle: 'RECEIVED RECEIPT',
+          signatureLabel: 'Customer Signature',
+          authLabel: 'Authorised Signatory'
+        })}
+      </div>
 
       ${buildBottomMetaLineHtml(settings, 'Computer-generated payment receipt valid without physical signature.')}
     </div>
@@ -258,18 +257,6 @@ table.settle-table tbody td:last-child { border-right: none; }
 
 async function generateReceiptPdf(receipt, settings = {}, res = null) {
   const isA5 = String(receipt.paper_format || 'A4').toUpperCase() === 'A5';
-  const upiId = receipt.upi_id || settings.upi_id || process.env.UPI_ID || 'paytmqr6vc6b5@ptys';
-  const recNo = receipt.receipt_number || 'UDR-2026-000001';
-  const qrAmount = parseFloat(receipt.balance_amount) > 0 ? parseFloat(receipt.balance_amount) : (parseFloat(receipt.amount_paid) || 0);
-
-  const qrDataUrl = await resolveDocumentQrDataUrl({
-    doc: receipt,
-    settings,
-    amount: qrAmount,
-    docNo: recNo,
-    upiId
-  });
-
   const t0 = Date.now();
   const reqTag = `receipt-pdf-${t0.toString(36)}`;
   const logoDataUrl = getLogoDataUrl(settings);
@@ -278,8 +265,6 @@ async function generateReceiptPdf(receipt, settings = {}, res = null) {
     receipt,
     settings,
     logoDataUrl,
-    qrDataUrl,
-    upiId,
     fontCss
   });
   const tHtml = Date.now();

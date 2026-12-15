@@ -22,7 +22,9 @@ test('Customer Receipt - numberToIndianWords converts Indian currency accurately
   assert.strictEqual(numberToIndianWords(0), 'Rupees Zero Only');
 });
 
-test('Customer Receipt - generateReceiptPdf outputs valid PDF Buffer in A4 and A5', async () => {
+const { extractTextFromPdf } = require('../backend/src/services/optechPdfParser');
+
+test('Customer Receipt - generateReceiptPdf outputs valid PDF Buffer in A4 and A5 without bank or UPI QR details', async () => {
   const sampleReceipt = {
     receipt_number: 'UDR-2026-000001',
     customer_name: 'Vinoth kumar',
@@ -44,6 +46,10 @@ test('Customer Receipt - generateReceiptPdf outputs valid PDF Buffer in A4 and A
   assert.ok(Buffer.isBuffer(a4Buffer));
   assert.ok(a4Buffer.length > 1000);
   assert.strictEqual(a4Buffer.slice(0, 4).toString(), '%PDF');
+  const txtA4 = await extractTextFromPdf(a4Buffer);
+  assert.ok(!txtA4.includes('PAYMENT QR CODE'), 'Receipt PDF must NOT include Payment QR Code');
+  assert.ok(!txtA4.includes('BANK DETAILS'), 'Receipt PDF must NOT include Bank Details section');
+  assert.ok(!txtA4.includes('SCAN TO PAY UPI'), 'Receipt PDF must NOT include SCAN TO PAY UPI');
 
   // Test A5
   sampleReceipt.paper_format = 'A5';

@@ -726,6 +726,37 @@ function buildCorporateHeaderHtml({ settings = {}, logoDataUrl = '', pillTitle =
     </div>`;
 }
 
+function buildTermsAndSignFooterHtml({
+  companyName = 'UDHAYAM AGENCIES',
+  termsTitle = 'TERMS & CONDITIONS:',
+  termsLines = [],
+  custAcceptTitle = 'CUSTOMER ACCEPTANCE',
+  signatureLabel = 'Signature / Seal',
+  authLabel = 'Authorised Signatory'
+}) {
+  return `<div class="terms-sign-row">
+          <div class="terms-panel">
+            <div class="box-title">${escapeHtml(termsTitle)}</div>
+            <div class="terms-list">
+              ${termsLines.map(line => `<div class="terms-item">${escapeHtml(line)}</div>`).join('')}
+            </div>
+          </div>
+
+          <div class="sign-box">
+            <div class="cust-accept-block">
+              <div class="box-title">${escapeHtml(custAcceptTitle)}</div>
+              <div class="sign-line"></div>
+              <div class="sign-sub">${escapeHtml(signatureLabel)}</div>
+            </div>
+            <div class="auth-block">
+              <div class="for-company">For ${escapeHtml(companyName)}</div>
+              <div class="sign-line"></div>
+              <div class="sign-sub">${escapeHtml(authLabel)}</div>
+            </div>
+          </div>
+        </div>`;
+}
+
 function buildBankAndQrFooterHtml({
   isA5,
   settings = {},
@@ -783,27 +814,14 @@ function buildBankAndQrFooterHtml({
           </div>
         </div>
 
-        <div class="terms-sign-row">
-          <div class="terms-panel">
-            <div class="box-title">${escapeHtml(termsTitle)}</div>
-            <div class="terms-list">
-              ${termsLines.map(line => `<div class="terms-item">${escapeHtml(line)}</div>`).join('')}
-            </div>
-          </div>
-
-          <div class="sign-box">
-            <div class="cust-accept-block">
-              <div class="box-title">${escapeHtml(custAcceptTitle)}</div>
-              <div class="sign-line"></div>
-              <div class="sign-sub">${escapeHtml(signatureLabel)}</div>
-            </div>
-            <div class="auth-block">
-              <div class="for-company">For ${escapeHtml(companyName)}</div>
-              <div class="sign-line"></div>
-              <div class="sign-sub">${escapeHtml(authLabel)}</div>
-            </div>
-          </div>
-        </div>
+        ${buildTermsAndSignFooterHtml({
+          companyName,
+          termsTitle,
+          termsLines,
+          custAcceptTitle,
+          signatureLabel,
+          authLabel
+        })}
       </div>`;
 }
 
@@ -1283,5 +1301,6 @@ module.exports = {
   getSharedLayoutCss,
   buildCorporateHeaderHtml,
   buildBankAndQrFooterHtml,
+  buildTermsAndSignFooterHtml,
   buildBottomMetaLineHtml
 };
