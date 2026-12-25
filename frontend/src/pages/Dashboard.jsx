@@ -72,59 +72,41 @@ export default function Dashboard({ setActivePage, onStartQuoteWithImport }) {
   return (
     <div className="space-y-6">
       
-      {/* Welcome Banner */}
-      <div className="bg-gradient-to-r from-[#00545C] to-[#0A6D77] rounded-2xl p-6 sm:p-8 text-white shadow-lg relative overflow-hidden">
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-          <div>
-            <div className="inline-flex items-center space-x-2 px-3 py-1 rounded-full bg-white/10 backdrop-blur-sm border border-white/15 text-xs font-semibold text-emerald-200 mb-3">
-              <span className="w-2 h-2 rounded-full bg-[#7DBA00] animate-pulse"></span>
-              <span>UDHAYAM AGENCIES • Paint Division</span>
-            </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
-              UD-QM Quotation Management
-            </h1>
-            <p className="text-slate-200 text-sm mt-1 max-w-xl">
-              Create fast, accurate quotations from official Excel rate sheets with instant WhatsApp smart parsing, GST calculations, and A4/A5 single-page PDF exports.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              onClick={() => setActivePage('create-quotation')}
-              className="flex items-center space-x-2 px-5 py-3 rounded-xl bg-[#7DBA00] hover:bg-[#8ee000] text-[#003B40] font-black text-sm shadow-md transition-all transform active:scale-95 cursor-pointer"
-            >
-              <PlusCircle className="w-5 h-5 text-[#003B40]" />
-              <span>+ Create Quotation</span>
-            </button>
-            <button
-              onClick={() => setShowOptechModal(true)}
-              className="flex items-center space-x-2 px-4 py-3 rounded-xl bg-white/20 hover:bg-white/30 backdrop-blur-sm border border-white/30 text-white font-black text-sm shadow transition-all transform active:scale-95 cursor-pointer"
-            >
-              <FileText className="w-5 h-5 text-[#7DBA00]" />
-              <span>📄 Import Quote PDF</span>
-            </button>
-            <button
-              onClick={() => setShowOptechReceiptModal(true)}
-              className="flex items-center space-x-2 px-4 py-3 rounded-xl bg-white/20 hover:bg-white/30 backdrop-blur-sm border border-white/30 text-white font-black text-sm shadow transition-all transform active:scale-95 cursor-pointer"
-            >
-              <Receipt className="w-5 h-5 text-[#7DBA00]" />
-              <span>🧾 Import Receipt PDF</span>
-            </button>
-            <button
-              onClick={() => setShowOptechStatementModal(true)}
-              className="flex items-center space-x-2 px-4 py-3 rounded-xl bg-white/20 hover:bg-white/30 backdrop-blur-sm border border-white/30 text-white font-black text-sm shadow transition-all transform active:scale-95 cursor-pointer"
-            >
-              <FileSpreadsheet className="w-5 h-5 text-[#7DBA00]" />
-              <span>📊 Import Statement PDF</span>
-            </button>
-            <button
-              onClick={() => setShowParserModal(true)}
-              className="flex items-center space-x-2 px-4 py-3 rounded-xl bg-[#25D366] hover:bg-[#20ba59] text-white font-black text-sm shadow transition-all transform active:scale-95 cursor-pointer"
-            >
-              <MessageSquare className="w-5 h-5 text-white" />
-              <span>⚡ WhatsApp Parser</span>
-            </button>
-          </div>
+      {/* Top Action Bar - 4 Core CTAs */}
+      <div className="bg-gradient-to-r from-[#00545C] to-[#0A6D77] rounded-2xl p-4 sm:p-5 text-white shadow-lg relative overflow-hidden">
+        <div className="relative z-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <button
+            type="button"
+            onClick={() => setActivePage('create-quotation')}
+            className="flex items-center justify-center space-x-2 px-5 py-3.5 rounded-xl bg-[#7DBA00] hover:bg-[#8ee000] text-[#003B40] font-black text-sm shadow-md transition-all transform active:scale-95 cursor-pointer"
+          >
+            <PlusCircle className="w-5 h-5 text-[#003B40]" />
+            <span>Create Quotation</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowOptechModal(true)}
+            className="flex items-center justify-center space-x-2 px-4 py-3.5 rounded-xl bg-white hover:bg-emerald-50 text-[#004D40] font-black text-sm shadow-md transition-all transform active:scale-95 cursor-pointer"
+          >
+            <FileText className="w-5 h-5 text-[#00545C]" />
+            <span>Import Quote PDF</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowOptechReceiptModal(true)}
+            className="flex items-center justify-center space-x-2 px-4 py-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-white font-black text-sm shadow-md transition-all transform active:scale-95 cursor-pointer"
+          >
+            <Receipt className="w-5 h-5 text-white" />
+            <span>Import Receipt PDF</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowOptechStatementModal(true)}
+            className="flex items-center justify-center space-x-2 px-4 py-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-white font-black text-sm shadow-md transition-all transform active:scale-95 cursor-pointer"
+          >
+            <FileSpreadsheet className="w-5 h-5 text-white" />
+            <span>Import Statement PDF</span>
+          </button>
         </div>
 
         {/* Decorative background circle */}
