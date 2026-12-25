@@ -73,44 +73,66 @@ export default function Dashboard({ setActivePage, onStartQuoteWithImport }) {
     <div className="space-y-6">
       
       {/* Top Action Bar - 4 Core CTAs */}
-      <div className="bg-gradient-to-r from-[#00545C] to-[#0A6D77] rounded-2xl p-4 sm:p-5 text-white shadow-lg relative overflow-hidden">
-        <div className="relative z-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <button
-            type="button"
-            onClick={() => setActivePage('create-quotation')}
-            className="flex items-center justify-center space-x-2 px-5 py-3.5 rounded-xl bg-[#7DBA00] hover:bg-[#8ee000] text-[#003B40] font-black text-sm shadow-md transition-all transform active:scale-95 cursor-pointer"
-          >
-            <PlusCircle className="w-5 h-5 text-[#003B40]" />
-            <span>Create Quotation</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowOptechModal(true)}
-            className="flex items-center justify-center space-x-2 px-4 py-3.5 rounded-xl bg-white hover:bg-emerald-50 text-[#004D40] font-black text-sm shadow-md transition-all transform active:scale-95 cursor-pointer"
-          >
-            <FileText className="w-5 h-5 text-[#00545C]" />
-            <span>Import Quote PDF</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowOptechReceiptModal(true)}
-            className="flex items-center justify-center space-x-2 px-4 py-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-white font-black text-sm shadow-md transition-all transform active:scale-95 cursor-pointer"
-          >
-            <Receipt className="w-5 h-5 text-white" />
-            <span>Import Receipt PDF</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowOptechStatementModal(true)}
-            className="flex items-center justify-center space-x-2 px-4 py-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-white font-black text-sm shadow-md transition-all transform active:scale-95 cursor-pointer"
-          >
-            <FileSpreadsheet className="w-5 h-5 text-white" />
-            <span>Import Statement PDF</span>
-          </button>
-        </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        {/* 1. Primary Action - Deep Teal */}
+        <button
+          type="button"
+          onClick={() => setActivePage('create-quotation')}
+          className="group flex items-center justify-between p-4 rounded-2xl bg-[#004D54] hover:bg-[#003E44] text-white shadow-sm hover:shadow-md border border-[#003B40] transition-all duration-150 hover:-translate-y-0.5 cursor-pointer text-left"
+        >
+          <div className="flex items-center space-x-3.5 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-[#7DBA00] text-[#003338] flex items-center justify-center flex-shrink-0 shadow-sm">
+              <PlusCircle className="w-5 h-5" />
+            </div>
+            <span className="font-extrabold text-sm tracking-tight truncate">Create Quotation</span>
+          </div>
+          <ArrowUpRight className="w-4 h-4 text-[#7DBA00] flex-shrink-0 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+        </button>
 
-        {/* Decorative background circle */}
-        <div className="absolute -right-12 -bottom-16 w-64 h-64 rounded-full bg-white/5 pointer-events-none"></div>
+        {/* 2. Quote Converter - Clean White & Teal */}
+        <button
+          type="button"
+          onClick={() => setShowOptechModal(true)}
+          className="group flex items-center justify-between p-4 rounded-2xl bg-white hover:bg-emerald-50/50 text-slate-900 shadow-sm hover:shadow-md border border-slate-200 hover:border-[#00545C]/40 transition-all duration-150 hover:-translate-y-0.5 cursor-pointer text-left"
+        >
+          <div className="flex items-center space-x-3.5 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-[#00545C]/10 text-[#00545C] flex items-center justify-center flex-shrink-0">
+              <FileText className="w-5 h-5" />
+            </div>
+            <span className="font-extrabold text-sm tracking-tight truncate">Import Quote PDF</span>
+          </div>
+          <ArrowUpRight className="w-4 h-4 text-slate-400 group-hover:text-[#00545C] flex-shrink-0 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+        </button>
+
+        {/* 3. Receipt Converter - Soft Slate-Indigo */}
+        <button
+          type="button"
+          onClick={() => setShowOptechReceiptModal(true)}
+          className="group flex items-center justify-between p-4 rounded-2xl bg-slate-50 hover:bg-indigo-50/60 text-slate-900 shadow-sm hover:shadow-md border border-slate-200 hover:border-indigo-300 transition-all duration-150 hover:-translate-y-0.5 cursor-pointer text-left"
+        >
+          <div className="flex items-center space-x-3.5 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center flex-shrink-0 shadow-sm">
+              <Receipt className="w-5 h-5" />
+            </div>
+            <span className="font-extrabold text-sm tracking-tight truncate">Import Receipt PDF</span>
+          </div>
+          <ArrowUpRight className="w-4 h-4 text-slate-400 group-hover:text-indigo-600 flex-shrink-0 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+        </button>
+
+        {/* 4. Statement Converter - Soft Slate-Indigo */}
+        <button
+          type="button"
+          onClick={() => setShowOptechStatementModal(true)}
+          className="group flex items-center justify-between p-4 rounded-2xl bg-slate-50 hover:bg-indigo-50/60 text-slate-900 shadow-sm hover:shadow-md border border-slate-200 hover:border-indigo-300 transition-all duration-150 hover:-translate-y-0.5 cursor-pointer text-left"
+        >
+          <div className="flex items-center space-x-3.5 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center flex-shrink-0 shadow-sm">
+              <FileSpreadsheet className="w-5 h-5" />
+            </div>
+            <span className="font-extrabold text-sm tracking-tight truncate">Import Statement PDF</span>
+          </div>
+          <ArrowUpRight className="w-4 h-4 text-slate-400 group-hover:text-indigo-600 flex-shrink-0 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+        </button>
       </div>
 
       {/* Quick Action Cards Grid (Optech PDF Converter + WhatsApp Parser + Customer Receipts + Supplier Alerts) */}
