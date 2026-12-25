@@ -126,6 +126,39 @@ UDHAYAM AGENCIES - Perundurai`
   );
 }
 
+export function buildOfficialStatementWhatsAppMessage(statement) {
+  const st = statement || {};
+  const fmt = (v) => Number(v || 0).toLocaleString('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+  const fromStr = formatToDMY(st.period_from) || '';
+  const toStr = formatToDMY(st.period_to) || '';
+  const periodStr = (fromStr && toStr) ? `${fromStr} to ${toStr}` : (fromStr || toStr || formatToDMY(new Date()));
+  const pdfUrl = getQuickDownloadUrl('statement', st.id || st.statement_number);
+
+  return (
+`Hello ${st.customer_name || 'Customer'},
+
+Please find your updated account ledger statement from UDHAYAM AGENCIES below:
+
+📑 *Statement No:* ${st.statement_number || ''}
+📅 *Period:* ${periodStr}
+💰 *Total Debit:* ₹${fmt(st.total_debit)}
+✅ *Total Credit:* ₹${fmt(st.total_credit)}
+⚖️ *Closing Balance:* ₹${fmt(st.closing_balance)} ${st.closing_balance_type || 'Dr'}
+
+📥 *Download Statement PDF:*
+${pdfUrl}
+
+Please verify the entries and let us know if you have any questions.
+
+📞 +91 97156 22499
+📞 +91 88700 22499
+UDHAYAM AGENCIES - Perundurai`
+  );
+}
+
 export function buildWhatsAppWebChatUrl(phone10Digits, messageText) {
   const cleanDigits = normalizeIndianPhone(phone10Digits);
   const recipient = `91${cleanDigits}`;

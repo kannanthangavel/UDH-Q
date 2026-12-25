@@ -867,7 +867,18 @@ async function resolveDocumentQrDataUrl({ doc = {}, settings = {}, amount = 0, d
   return qrDataUrl;
 }
 
-async function renderHtmlToPdfBuffer(html, { isA5 = false, reqTag = 'pdf', tStart = Date.now(), tHtml = Date.now(), res = null } = {}) {
+async function renderHtmlToPdfBuffer(html, {
+  isA5 = false,
+  reqTag = 'pdf',
+  tStart = Date.now(),
+  tHtml = Date.now(),
+  res = null,
+  displayHeaderFooter = false,
+  headerTemplate = '<div></div>',
+  footerTemplate = '<div></div>',
+  margin = null,
+  preferCSSPageSize = true
+} = {}) {
   if (!cachedLaunchOptionsPromise) {
     cachedLaunchOptionsPromise = resolveLaunchOptions().catch((err) => {
       cachedLaunchOptionsPromise = null;
@@ -949,15 +960,21 @@ async function renderHtmlToPdfBuffer(html, { isA5 = false, reqTag = 'pdf', tStar
           )));
         });
 
-        const pdfUint8 = await page.pdf({
+        const pdfOpts = {
           format: isA5 ? 'A5' : 'A4',
           landscape: false,
           printBackground: true,
-          preferCSSPageSize: true,
-          margin: isA5
+          preferCSSPageSize,
+          margin: margin || (isA5
             ? { top: '6mm', right: '6mm', bottom: '6mm', left: '6mm' }
-            : { top: '10mm', right: '10mm', bottom: '10mm', left: '10mm' }
-        });
+            : { top: '10mm', right: '10mm', bottom: '10mm', left: '10mm' })
+        };
+        if (displayHeaderFooter) {
+          pdfOpts.displayHeaderFooter = true;
+          pdfOpts.headerTemplate = headerTemplate;
+          pdfOpts.footerTemplate = footerTemplate;
+        }
+        const pdfUint8 = await page.pdf(pdfOpts);
         pdfRenderMs = Date.now() - tRenderStart;
         scheduleWarmBrowserCleanup();
         return Buffer.from(pdfUint8);

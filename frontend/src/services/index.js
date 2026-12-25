@@ -26,6 +26,7 @@ import { quotationApi } from './quotationApi';
 import { conversionApi } from './conversionApi';
 import { whatsappApi } from './whatsappApi';
 import { receiptApi } from './receiptApi';
+import { statementApi } from './statementApi';
 import { supplierBillApi } from './supplierBillApi';
 import { securityApi } from './securityApi';
 import { integrationsApi } from './integrationsApi';
@@ -58,6 +59,7 @@ export {
   conversionApi,
   whatsappApi,
   receiptApi,
+  statementApi,
   supplierBillApi,
   securityApi,
   integrationsApi,
@@ -79,6 +81,7 @@ export const api = {
   ...quotationApi,
   ...conversionApi,
   ...receiptApi,
+  ...statementApi,
   ...supplierBillApi,
   ...customerApi,
   ...securityApi,

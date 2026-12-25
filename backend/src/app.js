@@ -21,6 +21,7 @@ const integrationRoutes = require('./routes/integrations');
 const auditRoutes = require('./routes/audit');
 const whatsappRoutes = require('./routes/whatsapp');
 const receiptRoutes = require('./routes/receipts');
+const statementRoutes = require('./routes/statements');
 const supplierBillRoutes = require('./routes/supplierBills');
 const downloadRoutes = require('./routes/downloads');
 
@@ -82,6 +83,7 @@ app.use('/api/integrations', integrationRoutes);
 app.use('/api/audit', auditRoutes);
 app.use('/api/whatsapp', whatsappRoutes);
 app.use('/api/receipts', receiptRoutes);
+app.use('/api/statements', statementRoutes);
 app.use('/api/supplier-bills', supplierBillRoutes);
 app.use('/download', downloadRoutes);
 

@@ -3,7 +3,7 @@ import {
   PlusCircle, FileText, CheckCircle2, Clock, 
   Layers, Users, ArrowUpRight, MessageCircle, Printer, Eye,
   RefreshCw, TrendingUp, Sparkles, MessageSquare, ArrowRight, Upload,
-  Receipt, Truck
+  Receipt, Truck, FileSpreadsheet
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useSync } from '../context/SyncContext';
@@ -12,6 +12,7 @@ import WhatsAppShareModal from '../components/WhatsAppShareModal';
 import SmartParserModal from '../components/SmartParserModal';
 import OptechPdfUploadModal from '../components/OptechPdfUploadModal';
 import OptechReceiptUploadModal from '../components/OptechReceiptUploadModal';
+import OptechStatementUploadModal from '../components/OptechStatementUploadModal';
 
 export default function Dashboard({ setActivePage, onStartQuoteWithImport }) {
   const { moduleVersions } = useSync();
@@ -22,6 +23,7 @@ export default function Dashboard({ setActivePage, onStartQuoteWithImport }) {
   const [showParserModal, setShowParserModal] = useState(false);
   const [showOptechModal, setShowOptechModal] = useState(false);
   const [showOptechReceiptModal, setShowOptechReceiptModal] = useState(false);
+  const [showOptechStatementModal, setShowOptechStatementModal] = useState(false);
 
   useEffect(() => {
     loadDashboard();
@@ -107,6 +109,13 @@ export default function Dashboard({ setActivePage, onStartQuoteWithImport }) {
             >
               <Receipt className="w-5 h-5 text-[#7DBA00]" />
               <span>🧾 Import Receipt PDF</span>
+            </button>
+            <button
+              onClick={() => setShowOptechStatementModal(true)}
+              className="flex items-center space-x-2 px-4 py-3 rounded-xl bg-white/20 hover:bg-white/30 backdrop-blur-sm border border-white/30 text-white font-black text-sm shadow transition-all transform active:scale-95 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-5 h-5 text-[#7DBA00]" />
+              <span>📊 Import Statement PDF</span>
             </button>
             <button
               onClick={() => setShowParserModal(true)}
@@ -531,6 +540,14 @@ export default function Dashboard({ setActivePage, onStartQuoteWithImport }) {
             setSelectedQuoteForWa(null);
             loadDashboard();
           }}
+        />
+      )}
+
+      {/* Optech Statement PDF Upload Modal */}
+      {showOptechStatementModal && (
+        <OptechStatementUploadModal
+          onClose={() => setShowOptechStatementModal(false)}
+          onStatementCreated={() => {}}
         />
       )}
 

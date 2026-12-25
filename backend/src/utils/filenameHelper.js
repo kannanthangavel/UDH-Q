@@ -19,8 +19,15 @@ function getReceiptPdfFilename(customerName, receiptNumber) {
   return `${cust}_Receipt_${rNo}.pdf`;
 }
 
+function getStatementPdfFilename(customerName, statementNumber) {
+  const cust = sanitizeForFilename(customerName, 'Customer');
+  const sNo = sanitizeForFilename(statementNumber, 'Statement');
+  return `${cust}_Statement_${sNo}.pdf`;
+}
+
 module.exports = {
   sanitizeForFilename,
   getQuotationPdfFilename,
-  getReceiptPdfFilename
+  getReceiptPdfFilename,
+  getStatementPdfFilename
 };

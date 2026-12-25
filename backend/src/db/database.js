@@ -254,6 +254,39 @@ function initDb() {
       current_sequence INTEGER NOT NULL DEFAULT 0
     );
 
+    -- Customer Account Statements (Multi-page Optech Ledger Conversions)
+    CREATE TABLE IF NOT EXISTS customer_statements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      statement_number TEXT UNIQUE NOT NULL,
+      customer_name TEXT NOT NULL,
+      customer_phone TEXT DEFAULT '',
+      customer_address TEXT DEFAULT '',
+      customer_gstin TEXT DEFAULT '',
+      period_from TEXT DEFAULT '',
+      period_to TEXT DEFAULT '',
+      opening_balance REAL NOT NULL DEFAULT 0,
+      opening_balance_type TEXT NOT NULL DEFAULT 'Dr',
+      total_debit REAL NOT NULL DEFAULT 0,
+      total_credit REAL NOT NULL DEFAULT 0,
+      closing_balance REAL NOT NULL DEFAULT 0,
+      closing_balance_type TEXT NOT NULL DEFAULT 'Dr',
+      entry_count INTEGER NOT NULL DEFAULT 0,
+      entries_json TEXT NOT NULL DEFAULT '[]',
+      paper_format TEXT NOT NULL DEFAULT 'A4',
+      source_filename TEXT DEFAULT '',
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_customer_statements_customer ON customer_statements(customer_name);
+
+    -- Statement Sequence Table for Atomic Numbering
+    CREATE TABLE IF NOT EXISTS statement_sequences (
+      year INTEGER PRIMARY KEY,
+      current_sequence INTEGER NOT NULL DEFAULT 0
+    );
+
     -- Supplier Bills & Due Date Alerts Table
     CREATE TABLE IF NOT EXISTS supplier_bills (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -874,6 +907,21 @@ function getNextReceiptNumber() {
   return `UDR-${currentYear}-${sequenceNum}`;
 }
 
+// Atomic customer statement number generator: UDS-YYYY-000001
+function getNextStatementNumber() {
+  const currentYear = new Date().getFullYear();
+  const updateSeq = db.prepare(`
+    INSERT INTO statement_sequences (year, current_sequence)
+    VALUES (?, 1)
+    ON CONFLICT(year) DO UPDATE SET current_sequence = current_sequence + 1
+    RETURNING current_sequence
+  `);
+
+  const result = updateSeq.get(currentYear);
+  const sequenceNum = String(result.current_sequence).padStart(6, '0');
+  return `UDS-${currentYear}-${sequenceNum}`;
+}
+
 // Log audit action helper
 function logAudit(userId, userEmail, userRole, action, entity, entityId, details) {
   try {
@@ -892,5 +940,6 @@ module.exports = {
   db,
   getNextQuotationNumber,
   getNextReceiptNumber,
+  getNextStatementNumber,
   logAudit
 };

@@ -3,7 +3,8 @@ const router = express.Router();
 const { db } = require('../db/database');
 const { generateQuotationPdf } = require('../services/pdfService');
 const { generateReceiptPdf } = require('../services/receiptPdfService');
-const { getQuotationPdfFilename, getReceiptPdfFilename } = require('../utils/filenameHelper');
+const { generateStatementPdf } = require('../services/statementPdfService');
+const { getQuotationPdfFilename, getReceiptPdfFilename, getStatementPdfFilename } = require('../utils/filenameHelper');
 
 function resolveDocumentSettings(ownerUserId) {
   const settingsRows = db.prepare('SELECT key, value FROM settings').all();
@@ -139,6 +140,42 @@ router.get('/receipt/:identifier', async (req, res) => {
     await generateReceiptPdf(receipt, settings, res);
   } catch (err) {
     res.status(500).send(`Failed to generate receipt PDF: ${err.message}`);
+  }
+});
+
+// GET /download/statement/:identifier - Quick direct link for statement PDF
+router.get('/statement/:identifier', async (req, res) => {
+  try {
+    const ident = req.params.identifier;
+    let stmt = null;
+
+    if (/^\d+$/.test(ident)) {
+      stmt = db.prepare('SELECT * FROM customer_statements WHERE id = ? OR statement_number = ?').get(parseInt(ident, 10), ident);
+    }
+    if (!stmt) {
+      stmt = db.prepare('SELECT * FROM customer_statements WHERE statement_number = ?').get(ident);
+    }
+    if (!stmt) {
+      return res.status(404).send('Account statement document not found');
+    }
+
+    const settings = resolveDocumentSettings(stmt.user_id || stmt.created_by);
+    const statementData = {
+      ...stmt,
+      entries: JSON.parse(stmt.entries_json || '[]'),
+      paper_format: req.query.format
+        ? (req.query.format.toUpperCase() === 'A5' ? 'A5' : 'A4')
+        : (stmt.paper_format === 'A5' ? 'A5' : 'A4')
+    };
+
+    const filename = getStatementPdfFilename(statementData.customer_name, statementData.statement_number);
+    applyPdfDownloadHeaders(res, filename, req.query.download === 'true');
+
+    await generateStatementPdf(statementData, settings, res);
+  } catch (err) {
+    if (!res.headersSent) {
+      res.status(500).send(`Failed to generate statement PDF: ${err.message}`);
+    }
   }
 });
 
